@@ -123,4 +123,38 @@ class MarkdownSketchAuditTest < ActiveSupport::TestCase
     assert_includes bad_plain_text, %("version") # raw scene JSON leaks through
     refute_includes bad_plain_text, "Sketch:"
   end
+
+  test "accepts a scene at the size limits and flags one past them" do
+    text = { type: "text", text: "Label" }
+    stroke = ->(count) { { type: "freedraw", points: Array.new(count, [ 0, 0 ]) } }
+    max_points = ThinkroomSketch::MAX_POINTS
+
+    assert_not scene_flagged?(elements: [ text ] * ThinkroomSketch::MAX_ELEMENTS)
+    assert scene_flagged?(elements: [ text ] * (ThinkroomSketch::MAX_ELEMENTS + 1))
+    assert_not scene_flagged?(elements: [ stroke.call(max_points) ])
+    assert scene_flagged?(elements: [ stroke.call(max_points), stroke.call(1) ]), "points are counted across elements"
+  end
+
+  test "flags scenes whose points or canvas settings the editor cannot load" do
+    assert_not scene_flagged?(appState: { theme: "dark", gridSize: 20, gridStep: 5, zenModeEnabled: true })
+
+    [
+      { elements: [ { type: "line", points: "0,0" } ] },
+      { elements: [ { type: "line", points: [ [ 0 ] ] } ] },
+      { elements: [ { type: "line", points: [ [ "0", 0 ] ] } ] },
+      { elements: "none" },
+      { appState: [] },
+      { appState: { theme: "sepia" } },
+      { appState: { gridSize: "20" } },
+      { appState: { gridStep: "5" } },
+      { appState: { zenModeEnabled: "yes" } }
+    ].each { |scene| assert scene_flagged?(**scene), scene.inspect }
+  end
+
+  private
+
+  def scene_flagged?(**scene)
+    payload = { id: "flow1", formatVersion: 1, scene: { type: "excalidraw", version: 2, elements: [], **scene } }
+    MarkdownSketchAudit.call("```excalidraw\n#{JSON.generate(payload)}\n```").unrecognized?
+  end
 end

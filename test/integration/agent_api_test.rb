@@ -483,6 +483,14 @@ class AgentApiTest < ActionDispatch::IntegrationTest
     assert_empty @document.agent_presences.active
   end
 
+  test "polling events without identity teaches the polling call" do
+    get "/api/docs/#{@document.slug}/events/pending"
+
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body["example"], "/api/docs/#{@document.slug}/events/pending"
+    assert_not_includes response.parsed_body["example"], "POST"
+  end
+
   test "event polling returns human activity since last ack" do
     post "/api/docs/#{@document.slug}/presence", params: { status: "active" }, headers: AGENT, as: :json
     Activity.log!(document: @document, actor_name: "Quiet Falcon", actor_kind: "human",

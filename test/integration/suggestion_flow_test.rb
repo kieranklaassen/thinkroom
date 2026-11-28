@@ -111,6 +111,36 @@ class SuggestionFlowTest < ActionDispatch::IntegrationTest
     assert_equal "is no longer pending", session[:inertia_errors][:suggestion]
   end
 
+  test "rejecting an already-accepted suggestion keeps the acceptance and logs nothing" do
+    @suggestion.accept!(by: "Quiet Falcon")
+
+    assert_no_difference -> { @document.activities.count } do
+      patch reject_suggestion_path(@suggestion), params: { by: "Late Heron" }
+    end
+
+    assert_response :redirect
+    assert_equal "is no longer pending", session[:inertia_errors][:suggestion]
+    assert_equal %w[accepted Quiet\ Falcon], @suggestion.reload.values_at(:status, :resolved_by)
+  end
+
+  test "accepting a suggestion that is gone redirects back with an error instead of 404ing" do
+    @suggestion.destroy!
+
+    patch accept_suggestion_path(@suggestion), params: { by: "Quiet Falcon" }
+
+    assert_redirected_to root_path
+    assert_equal "is no longer available", session[:inertia_errors][:suggestion]
+  end
+
+  test "reopening a suggestion that is gone answers the editor with JSON" do
+    @suggestion.destroy!
+
+    patch reopen_suggestion_path(@suggestion), params: { by: "Quiet Falcon" }, as: :json
+
+    assert_response :not_found
+    assert_equal "Suggestion is no longer available.", response.parsed_body["error"]
+  end
+
   test "document show exposes pending suggestions as props" do
     get document_page_path(@document.slug), headers: { "User-Agent" => "Mozilla/5.0" }
     assert_response :success
