@@ -346,6 +346,34 @@ test('a fitted sketch opens as fitted, and the fit is saved first and once', asy
   assert.deepEqual(calls, [['edit', fitted, mount, dom]])
 })
 
+test('a fit at the stored height is saved too', async () => {
+  const { dom, calls } = start(sketch({ height: 320 }))
+  await null
+  fire(dom, 'click')
+  assert.deepEqual(names(calls), ['save', 'edit'])
+})
+
+test('a new title keeps the fit', async () => {
+  const { view, dom, calls } = start()
+  await null
+  view.update(sketch({ description: 'Renamed' }))
+  fire(dom, 'click')
+  assert.deepEqual(
+    calls.map(([name, data]) => [name, data.height, data.description, data.scene.appState.zoom]),
+    ['save', 'edit'].map((name) => [name, 320, 'Renamed', { value: 0.5 }]),
+  )
+})
+
+test('what opens is the sketch as redrawn by the save that came first', async () => {
+  const { view, state, dom, calls } = start()
+  await null
+  // The document normalizes what it stores and redraws before save returns.
+  const stored = sketch({ x: 9, height: 500 })
+  state.controls = { ...state.controls, save: () => { view.update(stored) } }
+  fire(dom, 'click')
+  assert.deepEqual(calls.map(([name, data]) => [name, data]), [['edit', stored.data]])
+})
+
 test('a sketch that fits as stored opens without a save', async () => {
   runtime.stored = STORED
   const { dom, mount, calls } = start()
