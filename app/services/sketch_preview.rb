@@ -3,7 +3,7 @@
 # SVG port of the editor's lightweight renderer
 # (app/frontend/editor/sketch/preview.ts renderSketchPreview), so first paint
 # shows the actual drawing instead of a blank box. Figure structure mirrors
-# node_view.ts and the SVG must stay geometrically identical to preview.ts:
+# view_elements.ts and the SVG must stay geometrically identical to preview.ts:
 # same bounds math, same padding, same primitives — the live editor paints
 # the same shapes over this at swap time and any drift reads as flicker.
 #
@@ -180,7 +180,7 @@ class SketchPreview
     end
 
     # FNV-1a over the id's code points, matching syncTapeVariation in
-    # app/frontend/editor/sketch/node_view.ts so the washi tape sits at the
+    # app/frontend/editor/sketch/view_elements.ts so the washi tape sits at the
     # identical width/offset/angle across the preview → editor swap.
     def tape_style(id)
       hash = id.to_s.each_char.reduce(2_166_136_261) do |acc, character|
