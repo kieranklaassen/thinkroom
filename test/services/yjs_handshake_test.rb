@@ -62,14 +62,29 @@ class YjsHandshakeTest < ActiveSupport::TestCase
     end
   end
 
-  test "an oversized client state vector is answered with the full state" do
+  test "a client state vector over the limit is answered from the stored columns" do
     document = folded_document
-    entries = YjsPersistence::MAX_STATE_VECTOR_BYTES / 2
-    oversized = Base64.strict_encode64(([ 0x80 | (entries & 0x7f), 0x80 | ((entries >> 7) & 0x7f), entries >> 14 ] +
-      ([ 1, 0 ] * entries)).pack("C*"))
+    limit = YjsPersistence::MAX_STATE_VECTOR_BYTES
+    over = one_client_vector(limit / 2 - 1)
+    assert_equal limit + 1, over.bytesize
 
-    assert_operator Base64.strict_decode64(oversized).bytesize, :>, YjsPersistence::MAX_STATE_VECTOR_BYTES
-    assert_equal YjsPersistence.state_b64(document), YjsPersistence.diff_b64(document, oversized)
+    assert_served("columns", document.yjs_state.bytesize) do
+      YjsPersistence.diff_b64(document, Base64.strict_encode64(over))
+    end
+  end
+
+  test "a client state vector too long to encode the limit is refused before it is decoded" do
+    document = folded_document
+    vector = Base64.strict_encode64(one_client_vector(YjsPersistence::MAX_STATE_VECTOR_BYTES / 2))
+    assert_operator vector.bytesize, :>, YjsPersistence::MAX_STATE_VECTOR_B64_BYTES
+
+    original = Base64.method(:strict_decode64)
+    Base64.define_singleton_method(:strict_decode64) { |*| raise "decoded an oversized vector" }
+    begin
+      assert_served("columns", document.yjs_state.bytesize) { YjsPersistence.diff_b64(document, vector) }
+    ensure
+      Base64.define_singleton_method(:strict_decode64, original)
+    end
   end
 
   test "a delta the engine refuses is answered with the full state" do
@@ -130,6 +145,12 @@ class YjsHandshakeTest < ActiveSupport::TestCase
     client = Y::Doc.new
     client.get_text("t") << "local"
     Base64.strict_encode64(client.encode_state_vector)
+  end
+
+  # A well-formed vector that repeats one client; the count takes three bytes.
+  def one_client_vector(entries)
+    count = [ 0x80 | (entries & 0x7f), 0x80 | ((entries >> 7) & 0x7f), entries >> 14 ]
+    (count + ([ 1, 0 ] * entries)).pack("C*")
   end
 
   def text_in(state_b64)
