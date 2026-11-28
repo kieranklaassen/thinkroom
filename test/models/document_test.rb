@@ -458,6 +458,15 @@ class DocumentTest < ActiveSupport::TestCase
     assert_equal 50, summary[:human_pct]
   end
 
+  test "provenance_summary for an emptied document does not fall back to the seed's authorship" do
+    doc = Document.create!(
+      title: "Emptied", seed_markdown: "# From an agent",
+      seed_author_kind: "agent", seed_author_name: "Scout",
+      provenance_spans: [ { "kind" => "ai", "state" => "pending", "chars" => 0 } ]
+    )
+    assert_equal({ total: 0, human_pct: 0, ai_pct: 0, unreviewed_pct: 0 }, doc.provenance_summary)
+  end
+
   test "provenance_summary computes percentages from spans" do
     doc = Document.create!(
       title: "Mixed",

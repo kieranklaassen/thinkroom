@@ -1175,6 +1175,28 @@ class SyncChannelTest < ActionCable::Channel::TestCase
     assert_equal 1, YjsAwarenessCache.peers_for(doc.id).length
   end
 
+  test "unreadable awareness frames are dropped and the connection keeps relaying" do
+    doc = Document.create!(title: "UnreadableAwareness")
+    subscribe slug: doc.slug, cid: "peer"
+
+    {
+      # Not Base64 either: the size answer proves it is refused before decoding.
+      "!" * (YjsAwarenessCache::MAX_AWARENESS_B64_BYTES + 1) => "dropped_oversized_awareness",
+      "not base64!" => "dropped_malformed"
+    }.each do |update, outcome|
+      assert_notification("frame_dropped.yjs", document_id: doc.id, outcome:) do
+        assert_no_broadcasts(SyncChannel.broadcasting_for(doc)) do
+          perform :receive, { "type" => "awareness", "update" => update, "cid" => "peer" }
+        end
+      end
+      assert_empty YjsAwarenessCache.peers_for(doc.id)
+    end
+
+    assert_broadcast_on(SyncChannel.broadcasting_for(doc), type: "awareness", update: "AAAA", cid: "peer") do
+      perform :receive, { "type" => "awareness", "update" => "AAAA", "cid" => "peer" }
+    end
+  end
+
   test "unsubscribing while peers remain evicts awareness and broadcasts awareness-leave" do
     doc = Document.create!(title: "PeerLeave")
     SyncChannel.track_subscribe(doc.id) # another active subscriber

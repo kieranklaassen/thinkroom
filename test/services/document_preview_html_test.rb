@@ -14,6 +14,11 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     "```excalidraw\n#{JSON.generate(payload)}\n```"
   end
 
+  def sketch_svg(elements)
+    html = DocumentPreviewHtml.call(format: "markdown", content: sketch_fence(elements:))
+    Nokogiri::HTML5.fragment(html).at_css("svg.sketch-preview-svg")
+  end
+
   test "renders markdown to sanitized prose html" do
     html = DocumentPreviewHtml.call(format: "markdown", content: "# Title\n\nA **bold** line.")
 
@@ -198,6 +203,34 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     assert_includes html, "<rect" # the scene is actually drawn, not a gray box
     assert_includes html, "--sketch-tape-width" # deterministic tape variation
     refute_includes html, "formatVersion" # raw scene JSON never reaches the preview
+  end
+
+  test "draws ellipses and diamonds inside their bounds" do
+    box = { x: 10, y: 20, width: 100, height: 60 }
+    svg = sketch_svg([ { type: "ellipse", **box }, { type: "diamond", **box } ])
+
+    assert_equal %w[60 50 50 30], %w[cx cy rx ry].map { |name| svg.at_css("ellipse")[name] }
+    assert_equal "60,20 110,50 60,80 10,50", svg.at_css("polygon")["points"]
+  end
+
+  test "draws lines and strokes through their points, and only arrows get a head" do
+    points = [ [ 0, 0 ], [ 100, 0 ] ]
+    svg = sketch_svg(%w[line freedraw arrow].map.with_index { |type, row| { type:, x: 5, y: row * 10, points: } })
+
+    strokes = svg.css("polyline").map { |line| line["points"] }
+    assert_equal [ "5,0 105,0", "5,10 105,10", "5,20 105,20" ], strokes.first(3)
+    assert_equal 4, strokes.size
+
+    barb, tip, other_barb = strokes.last.split.map { |point| point.split(",").map(&:to_f) }
+    assert_equal [ 105.0, 20.0 ], tip
+    assert_operator barb.first, :<, 105
+    assert_in_delta barb.first, other_barb.first, 0.001
+    assert_in_delta 20, (barb.last + other_barb.last) / 2, 0.001
+    assert_not_in_delta barb.last, other_barb.last, 1
+  end
+
+  test "an arrow with one point draws no head" do
+    assert_equal [ "5,5" ], sketch_svg([ { type: "arrow", x: 5, y: 5, points: [ [ 0, 0 ] ] } ]).css("polyline").map { |line| line["points"] }
   end
 
   test "marks sketches editable only when the viewer gets sketch controls" do

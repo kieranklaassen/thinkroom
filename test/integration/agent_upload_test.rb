@@ -200,6 +200,62 @@ class AgentUploadTest < ActionDispatch::IntegrationTest
     DocumentAsset.where(uploader_name: "Scout").find_each(&:destroy!)
   end
 
+  test "a full temporary store refuses uploads until its images are claimed" do
+    post_image(PNG)
+    asset = DocumentAsset.last
+    asset.file.blob.update_columns(byte_size: ImageUploadPolicy::MAX_UNCLAIMED_BYTES)
+
+    assert_nothing_stored { post_image(PNG) }
+    assert_response :service_unavailable
+    assert_includes response.parsed_body["error"], "capacity"
+
+    asset.update!(document: Document.create!(title: "Claims the image"))
+    post_image(PNG)
+    assert_response :created
+  end
+
+  test "a storage failure asks the agent to retry" do
+    service = ActiveStorage::Blob.service
+    service.define_singleton_method(:upload) { |*, **| raise ActiveStorage::IntegrityError }
+    begin
+      assert_nothing_stored { post_image(PNG) }
+    ensure
+      service.singleton_class.remove_method(:upload)
+    end
+
+    assert_response :service_unavailable
+    assert_includes response.parsed_body["error"], "retry"
+
+    post_image(PNG)
+    assert_response :created
+  end
+
+  test "an image wider or taller than the limit is refused" do
+    limit = ImageUploadPolicy::MAX_DIMENSION
+    [ [ limit + 1, 1 ], [ 1, limit + 1 ] ].each do |size|
+      assert_nothing_stored { post_image(Vips::Image.black(*size).pngsave_buffer) }
+      assert_response :unprocessable_entity
+      assert_includes response.parsed_body["error"], "#{limit} pixels"
+    end
+  end
+
+  test "an image within the side limits but over the pixel limit is refused" do
+    assert_nothing_stored { post_image(Vips::Image.black(5_000, 4_001).pngsave_buffer) }
+
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body["error"], "#{ImageUploadPolicy::MAX_PIXELS}-pixel limit"
+  end
+
+  test "an animated image is refused rather than reduced to one frame" do
+    frames = Vips::Image.arrayjoin([ Vips::Image.black(8, 8, bands: 3), Vips::Image.black(8, 8, bands: 3) + 255 ], across: 1)
+    frames = frames.cast(:uchar).mutate { |image| image.set_type!(GObject::GINT_TYPE, "page-height", 8) }
+
+    assert_nothing_stored { post_image(frames.webpsave_buffer, "loop.webp", "image/webp") }
+
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body["error"], "animated or multi-page"
+  end
+
   test "storage failure removes the temporary asset and blob row" do
     processed = ImageUploadPolicy.process(uploaded_file("figure.png", "image/png", PNG))
     blob = ActiveStorage::Blob.create_after_unfurling!(
@@ -229,6 +285,14 @@ class AgentUploadTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  def post_image(bytes, filename = "figure.png", content_type = "image/png")
+    post "/api/uploads", params: { file: uploaded_file(filename, content_type, bytes) }, headers: @agent
+  end
+
+  def assert_nothing_stored(&)
+    assert_no_difference([ "ActiveStorage::Blob.count", "DocumentAsset.count" ], &)
+  end
 
   def uploaded_file(filename, content_type, content)
     file = Tempfile.new([ "upload", File.extname(filename) ])
