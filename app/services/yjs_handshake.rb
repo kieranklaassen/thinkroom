@@ -1,6 +1,7 @@
 # Serves the state a joining client needs: the full state, or only the delta
 # its state vector is missing. A document with an unfolded tail is folded and
-# encoded under both locks; otherwise the stored columns are read without any.
+# encoded under both locks; otherwise the stored columns are read without them,
+# and the locks are taken only to heal a corrupt state.
 class YjsHandshake
   class << self
     # => [full_state_b64, state_vector_b64]
