@@ -565,11 +565,22 @@ test('a destroyed sketch lets go of everything, and reports the close last', asy
   assert.equal(runtime.downloads.length, 1)
 })
 
-test('a sketch destroyed before it was measured is never measured', async () => {
-  const { view } = start()
+test('a collaborator\'s title does not replace one waiting to be saved', () => {
+  const { view, title, caption, calls } = start()
+  document.activeElement = title
+  type(title, 'mine')
+  view.update(sketch({ description: '' }))
+  mock.timers.tick(300)
+  assert.deepEqual(calls, [['save', { ...sketch().data, description: 'mine' }]])
+  assert.equal(caption.classList.contains('is-empty'), false)
+})
+
+test('a sketch destroyed before it was measured is never measured or downloaded', async () => {
+  const { view, download } = start()
   view.destroy()
   await settled()
-  assert.deepEqual(runtime.measured, [])
+  fire(download, 'click')
+  assert.deepEqual([runtime.measured, runtime.downloads], [[], []])
 })
 
 for (const outcome of ['resolve', 'reject']) test(`a download that ends after the sketch is gone is left alone (${outcome})`, async () => {
