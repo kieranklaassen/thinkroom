@@ -3,8 +3,8 @@
 # binary updates (commutative, idempotent) into the stored blob and serves the
 # merged state + state vector to joining clients.
 #
-# This class owns the per-document locks and every locked write: merge, fold,
-# and snapshot. Handshake reads live in YjsHandshake, byte decoding in
+# This class owns the per-document locks and the merge, fold and snapshot
+# writes made under them. Handshake reads live in YjsHandshake, byte decoding in
 # YjsDecoding, and cold recovery, archival, checksum verification, and
 # compaction in YjsRecovery.
 class YjsPersistence
