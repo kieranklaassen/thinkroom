@@ -9,7 +9,6 @@ import type { SketchData } from './scene'
 interface SketchViewPreviewOptions {
   dom: HTMLElement
   preview: HTMLElement
-  /** The sketch to redraw when the width changes. */
   current: () => SketchData | null
 }
 
@@ -45,10 +44,13 @@ export class SketchViewPreview {
     if (scene === this.drawnScene) return
     this.displayed = data
     preview.replaceChildren(renderSketchPreview(data.scene))
-    // Reuse the exact editor viewport when it contains the whole scene;
-    // legacy, agent-authored, or edge-clipped scenes are safely fitted.
     this.drawExact(data)
     this.drawnScene = scene
+  }
+
+  describe(description: string): SketchData | null {
+    if (this.displayed) this.displayed = { ...this.displayed, description }
+    return this.displayed
   }
 
   clear(): void {
@@ -72,6 +74,8 @@ export class SketchViewPreview {
       if (!isCurrent()) return
       const width = Math.max(1, preview.clientWidth || dom.clientWidth || 640)
       this.drawnWidth = width
+      // Reuse the exact editor viewport when it contains the whole scene;
+      // legacy, agent-authored, or edge-clipped scenes are safely fitted.
       const storedViewport = storedSketchViewport(data.scene, width, data.height)
       const viewport = storedViewport ?? fitSketchViewport(data.scene, width, data.height)
       this.displayed = storedViewport

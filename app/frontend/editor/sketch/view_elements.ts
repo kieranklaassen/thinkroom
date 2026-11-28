@@ -10,8 +10,6 @@ const buttonElement = (className: string, text: string, label: string): HTMLButt
   return button
 }
 
-/** The figure a sketch is shown and edited in. The server preview
- * (app/services/sketch_preview.rb) builds the same structure. */
 export const sketchElements = () => {
   const dom = document.createElement('figure')
   const preview = document.createElement('div')

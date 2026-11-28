@@ -62,9 +62,7 @@ const buildSketchView = (initialNode: Node, controls: () => SketchControls): Nod
     downloadButton.hidden = false
     preview.show(currentData, node.attrs.scene as string)
     const { description, id } = currentData
-    if (title.show(description) && preview.displayed) {
-      preview.displayed = { ...preview.displayed, description }
-    }
+    if (title.show(description)) preview.describe(description)
     dom.setAttribute('aria-label', sketchAccessibleLabel(currentData))
     dom.dataset.sketchId = id
     if (id !== renderedTapeId) {
@@ -75,17 +73,17 @@ const buildSketchView = (initialNode: Node, controls: () => SketchControls): Nod
   }
 
   const open = () => {
-    const { displayed } = preview
-    if (!displayed || !controls().enabled()) return
+    if (!preview.displayed || !controls().enabled()) return
     const layoutChanged = currentData && (
-      currentData.height !== displayed.height ||
-      JSON.stringify(currentData.scene) !== JSON.stringify(displayed.scene)
+      currentData.height !== preview.displayed.height ||
+      JSON.stringify(currentData.scene) !== JSON.stringify(preview.displayed.scene)
     )
-    currentData = displayed
-    if (layoutChanged) controls().save(displayed)
-    controls().edit(displayed, editorMount, dom)
+    currentData = preview.displayed
+    // Saving redraws at once, so what opens is read again.
+    if (layoutChanged) controls().save(preview.displayed)
+    controls().edit(preview.displayed, editorMount, dom)
   }
-  const isInside = (target: EventTarget | null): target is globalThis.Node =>
+  const isInside = (target: EventTarget | null): boolean =>
     target instanceof globalThis.Node && (editorMount.contains(target) || caption.contains(target))
   const onClick = (event: MouseEvent) => {
     if (event.button !== 0 || isInside(event.target)) return
@@ -113,7 +111,8 @@ const buildSketchView = (initialNode: Node, controls: () => SketchControls): Nod
     input: titleInput,
     canSave: () => Boolean(preview.displayed) && controls().enabled(),
     edit: (description) => {
-      if (preview.displayed) currentData = preview.displayed = { ...preview.displayed, description }
+      const edited = preview.describe(description)
+      if (edited) currentData = edited
     },
     save: () => {
       if (currentData) controls().save(currentData)

@@ -5,7 +5,6 @@ interface SketchViewTitleOptions {
   input: HTMLInputElement
   /** Whether a typed title may be saved now. */
   canSave: () => boolean
-  /** A typed title, before it is saved. */
   edit: (title: string) => void
   save: () => void
 }
