@@ -100,6 +100,12 @@ test('gives an arrow a head along its last segment', () => {
   assert.match(rounded(diagonal), /points="28.33,57.20 40,60 37.20,48.33"/)
   const thin = heads({ points: [[0, 0], [100, 0]], strokeWidth: 1 }).heads[0]
   assert.match(rounded(thin), /points="103.18,24.18 110,20 103.18,15.82"/)
+  // A coordinate or stroke that is not a number counts as its default.
+  assert.equal(rounded(heads({ points: [['x', 'x'], [100, 0]] }).heads[0]), rounded(head))
+  const still = heads({ points: [[-100, 0], ['x', 'x']] }).heads[0]
+  assert.match(rounded(still), /points="-0.23,26.27 10,20 -0.23,13.73"/)
+  const odd = heads({ points: [[0, 0], [100, 0]], strokeWidth: '3' }).heads[0]
+  assert.match(rounded(odd), /points="103.18,24.18 110,20 103.18,15.82"/)
   assert.deepEqual(heads({ points: [[0, 0]] }).heads, [])
   assert.deepEqual(heads({ points: undefined }), { line: '', heads: [] })
   assert.throws(() => heads({ points: [[0, 0], null] }), TypeError)
@@ -112,12 +118,17 @@ test('stacks text line by line', () => {
     '<text x="10" y="36" fill="#111" stroke="none" font-size="16" font-family="system-ui, sans-serif">' +
       '<tspan x="10" dy="0">one</tspan><tspan x="10" dy="20"></tspan><tspan x="10" dy="20">two</tspan></text>',
   )
-  assert.match(shapes({ type: 'text', text: 7 }), /y="20".* font-size="20".*<tspan x="0" dy="0"><\/tspan>/)
+  assert.match(shapes({ type: 'text', text: 7 }), /y="20" fill="#1b1b1f".* font-size="20".*<tspan x="0" dy="0"><\/tspan>/)
 })
 
 test('turns and fades a shape with its group', () => {
   const { attributes } = group({ ...box, ...styled, type: 'rectangle', angle: Math.PI / 2 })
   assert.deepEqual([...attributes], [['opacity', '0.5'], ['transform', 'rotate(90 60 40)']])
+})
+
+test('keeps a stroke width and an opacity of zero', () => {
+  const none = String(group({ ...box, strokeWidth: 0, opacity: 0, type: 'rectangle' }))
+  assert.match(none, /^<g opacity="0" .* stroke-width="0"/)
 })
 
 test('draws malformed values as defaults and unknown types as nothing', () => {
@@ -131,11 +142,12 @@ test('draws malformed values as defaults and unknown types as nothing', () => {
 })
 
 test('frames the live elements in order, padded and no smaller than the minimum', () => {
-  const svg = renderSketchPreview(scene([
+  const elements = [
     { ...box, type: 'diamond' },
     { ...box, x: -9000, type: 'rectangle', isDeleted: true },
-    { ...box, x: 310, height: -240, type: 'ellipse' },
-  ]))
+    { ...box, x: 310, height: -240, type: 'ellipse', isDeleted: false },
+  ]
+  const svg = renderSketchPreview(scene(elements))
   const [backdrop, ...groups] = svg.children
   assert.deepEqual([...svg.attributes], [
     ['viewBox', '-14 -244 448 328'], ['role', 'img'],
@@ -143,6 +155,9 @@ test('frames the live elements in order, padded and no smaller than the minimum'
   ])
   assert.equal(String(backdrop), '<rect x="-14" y="-244" width="448" height="328" fill="transparent"></rect>')
   assert.deepEqual(groups.map((child) => child.children[0].tag), ['polygon', 'ellipse'])
+  // Whichever comes first, the widest reach in each direction counts.
+  const reversed = renderSketchPreview(scene(elements.toReversed()))
+  assert.equal(reversed.getAttribute('viewBox'), '-14 -244 448 328')
   const viewBox = (element) => renderSketchPreview(scene([element])).getAttribute('viewBox')
   assert.equal(viewBox({ ...box, width: 1, height: 1 }), '-14 -4 240 140')
   // A quarter turn swaps the box's sides around its center.
@@ -175,6 +190,10 @@ test('fits a scene into the viewport', () => {
   assert.deepEqual(fitSketchViewport(wide, 200, 300), { height: 300, scrollX: 14, scrollY: 204, zoom: 0.5 })
   assert.equal(fitSketchViewport(wide, 200, 0).height, 180)
   assert.equal(fitSketchViewport(wide, 200, 5000).height, 1200)
+  // 148×98 with its padding: the height rounds up to a whole pixel, so nothing is cut off.
+  assert.equal(fitSketchViewport(scene([{ ...box, height: 50 }]), 800, 300).height, 530)
+  // Content without a size counts as one pixel in each direction, 49×49 with its padding.
+  assert.deepEqual(fitSketchViewport(scene([{ x: 10, y: 20 }]), 490, 0), { height: 490, scrollX: 14, scrollY: 4, zoom: 10 })
   // Tall content is held by the maximum height, and zoom never drops under a tenth.
   assert.equal(fitSketchViewport(scene([{ height: 2352, width: 1 }]), 8000, 300).zoom, 0.5)
   assert.equal(fitSketchViewport(scene([{ width: 1e6 }]), 800, 300).zoom, 0.1)
@@ -212,7 +231,7 @@ test("places Excalidraw's own drawing in the viewport", async () => {
     calls.length = 0
     runtime.excalidraw = {
       exportToSvg: async (options) => { calls.push(options); return exported },
-      getCommonBounds: () => [100, 200, 300, 400],
+      getCommonBounds: (elements) => { calls.push(elements); return [100, 200, 300, 400] },
       sceneCoordsToViewportCoords: ({ sceneX, sceneY }, state) => {
         calls.push(state)
         return { x: (sceneX + state.scrollX) * state.zoom.value, y: (sceneY + state.scrollY) * state.zoom.value }
@@ -220,7 +239,7 @@ test("places Excalidraw's own drawing in the viewport", async () => {
     }
   }
   const viewport = { height: 400, scrollX: 4, scrollY: -6, zoom: 2 }
-  const live = { ...box, type: 'rectangle' }
+  const live = { ...box, type: 'rectangle', isDeleted: false }
   const render = () => renderExactSketchPreview(
     scene([live, { ...live, isDeleted: true }], { gridSize: 5, exportBackground: true }), 800, viewport,
   )
@@ -238,6 +257,7 @@ test("places Excalidraw's own drawing in the viewport", async () => {
       appState: { gridSize: 5, exportBackground: false, exportWithDarkMode: false, viewBackgroundColor: '#fffef9' },
       files: null, exportPadding: 24, skipInliningFonts: true,
     },
+    [live],
     { zoom: { value: 2 }, offsetLeft: 0, offsetTop: 0, scrollX: 4, scrollY: -6 },
   ])
   answer({ width: '500', height: '250' })

@@ -160,7 +160,10 @@ test('a granted suggestion that no longer fits goes back to pending, or the read
   }
   const [restored, refused, offline] = notices
   assert.match(restored, /returned to pending/)
-  assert.match(refused, /could not restore/)
+  assert.equal(
+    refused,
+    'The document changed before this suggestion could be merged, and Thinkroom could not restore it to pending. Refresh before reviewing it again.',
+  )
   assert.equal(offline, refused)
 })
 
@@ -176,13 +179,17 @@ test('a granted suggestion reaches the editor that is there by then', () => {
 })
 
 test('a suggestion that cannot apply asks the server nothing and says why', () => {
-  const reasons = { ambiguous: /more than once/, missing: /changed or was removed/, empty: /no editable content/ }
+  const reasons = {
+    ambiguous: 'This quoted text appears more than once. The suggestion is still pending so no content was changed.',
+    missing: 'The quoted text has changed or was removed. The suggestion is still pending so no content was changed.',
+    empty: 'This suggestion has no editable content and was left pending.',
+  }
   for (const [reason, said] of Object.entries(reasons)) {
     runtime.slots = []
     runtime.blocked.set(1, reason)
     const page = open([suggestion(1)])
     page.item(1).accept()
-    assert.match(page.render().suggestionNotice, said)
+    assert.equal(page.render().suggestionNotice, said)
   }
   assert.deepEqual(runtime.visits, [])
 })
@@ -262,7 +269,10 @@ test('accept all with nothing that applies sends nothing and says so', async () 
   const page = open([suggestion(1), suggestion(2)])
   await page.render().acceptAllSuggestions()
   assert.deepEqual([runtime.requests, page.render().acceptingAll], [[], false])
-  assert.match(page.render().suggestionNotice, /^2 suggestions skipped/)
+  assert.equal(
+    page.render().suggestionNotice,
+    '2 suggestions skipped because the target is missing, ambiguous, or empty; they remain pending for individual review.',
+  )
 })
 
 test('a second accept all waits for the first', () => {
@@ -393,12 +403,13 @@ test('an accept asked for while no editor is there sends nothing', () => {
 test('a card says who suggests what', () => {
   runtime.inline = [tracked(), tracked({ id: 's2', author: '', insertedText: '', deletedText: 'gone', from: 101, to: 900 })]
   runtime.ranges.set('old 1', { from: 1, to: 4 }).set('anchor', { from: 8, to: 9 })
-  const page = open([suggestion(1, { intent: 'Shorter' }), suggestion(2, { author_kind: 'human', author_name: 'Lin', replaces: '', anchor_text: 'anchor' })])
+  const page = open([suggestion(1, { intent: 'Shorter' }), suggestion(2, { author_kind: 'human', author_name: 'Lin', replaces: '', anchor_text: 'anchor' }), suggestion(3, { author_kind: 'ai' })])
   assert.deepEqual(page.render().items.map(({ accept: _accept, reject: _reject, ...shown }) => shown), [
     { key: 'inline-s1', authorName: 'Grace', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: null, newText: 'new', canResolve: true, inline: true, markerTitle: '✎ Grace suggested an edit', range: { from: 3, to: 7 } },
     { key: 'inline-s2', authorName: 'Someone', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: 'gone', newText: null, canResolve: true, inline: true, markerTitle: '✎ Someone suggested an edit', range: { from: 100, to: 100 } },
     { key: 'row-1', authorName: 'Scout', chipKind: 'agent', glyph: '✦', intent: 'Shorter', oldText: 'old 1', newText: 'New.', canResolve: true, inline: false, markerTitle: '✦ Scout — Shorter', range: { from: 1, to: 4 } },
     { key: 'row-2', authorName: 'Lin', chipKind: 'human', glyph: null, intent: null, oldText: '', newText: 'New.', canResolve: true, inline: false, markerTitle: 'Lin', range: null },
+    { key: 'row-3', authorName: 'Scout', chipKind: 'ai', glyph: '✦', intent: null, oldText: 'old 3', newText: 'New.', canResolve: true, inline: false, markerTitle: '✦ Scout', range: null },
   ])
 })
 
@@ -418,6 +429,7 @@ test('of the tracked edits only an accepted pure insertion flashes, inside the d
   const flashes = []
   for (const [edit, action, acted] of [
     [tracked({ from: 95, to: 900 }), 'accept', true],
+    [tracked({ from: 101, to: 900 }), 'accept', true],
     [tracked(), 'accept', false],
     [tracked(), 'reject', true],
     [tracked({ deletedText: 'old' }), 'accept', true],
@@ -427,7 +439,7 @@ test('of the tracked edits only an accepted pure insertion flashes, inside the d
     open([]).render().items[0][action]()
     flashes.push(runtime.flashed.map(({ range }) => range))
   }
-  assert.deepEqual(flashes, [[{ from: 95, to: 100 }], [], [], [], []])
+  assert.deepEqual(flashes, [[{ from: 95, to: 100 }], [{ from: 100, to: 100 }], [], [], [], []])
 })
 
 test('a tracked edit resolved once its editor is gone does nothing', () => {
@@ -552,15 +564,26 @@ test('an editor that went away during accept all is not logged as a failed merge
   await answer(reopens()[0], true)
   await done
   assert.deepEqual(warnings(), [])
+  assert.equal(page.render().suggestionNotice, '1 suggestion changed before merging and returned to pending.')
 })
 
-test('a suggestion is resolved under the name the reader goes by now', () => {
+test('suggestions are resolved and reopened under the name the reader goes by now, in the document they are in', async () => {
+  runtime.unmergeable.add(1)
   const page = open([suggestion(1)])
   page.render()
-  page.identityName = 'Lin'
+  Object.assign(page, { identityName: 'Lin', slug: 'other' })
   page.item(1).accept()
   page.item(1).reject()
   assert.deepEqual(runtime.visits.map(({ data }) => data), [{ by: 'Lin' }, { by: 'Lin' }])
+  runtime.visits[0].options.onSuccess()
+  const [single] = runtime.requests.splice(0)
+  assert.deepEqual([single.url, single.body], ['/suggestions/1/reopen', { by: 'Lin' }])
+  const { done, request } = acceptAll(page)
+  assert.deepEqual([request.url, request.body], ['/d/other/suggestions/accept_all', { by: 'Lin', ids: [1] }])
+  await answer(request, true, granted(1))
+  assert.deepEqual(reopens().map(({ body }) => body), [{ by: 'Lin' }])
+  await answer(reopens()[0], true)
+  await done
 })
 
 test('suggestions are placed, judged and merged in the format of the document', async () => {

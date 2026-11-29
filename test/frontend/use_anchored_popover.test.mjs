@@ -30,17 +30,22 @@ registerHooks({
 })
 const { useAnchoredPopover } = await import('../../app/frontend/lib/use_anchored_popover.ts')
 
-// A 1000 by 800 window with a 200 by 100 popover, whose text is on one line
-// at `line`: position 1 is at x 400 and position 2 at x 600.
-let line, range, tick
+// A 1000 by 800 window with a 200 by 100 popover, whose text starts
+// at `line`: position 1 is at x 400 and position 2 at x 600, `wrap` below it.
+let line, wrap, shift, range, tick
 beforeEach(() => {
   Object.assign(runtime, { slots: [], effects: [] })
   Object.assign(globalThis, { window: { innerWidth: 1000, innerHeight: 800 } })
-  ;[line, range, tick] = [300, { from: 1, to: 2 }, 0]
+  ;[line, wrap, shift, range, tick] = [300, 0, 0, { from: 1, to: 2 }, 0]
 })
 afterEach(() => { delete globalThis.window })
 
-const view = { coordsAtPos: (pos) => ({ left: 200 + pos * 200, top: line, bottom: line + 20 }) }
+const view = {
+  coordsAtPos: (pos) => {
+    const top = pos === 2 ? line + wrap : line
+    return { left: 200 + pos * 200 + shift, top, bottom: top + 20 }
+  },
+}
 
 function render(options = {}) {
   const pass = () => {
@@ -59,6 +64,23 @@ const COMPOSER = { persistent: true, preferBelow: true }
 test('a popover sits above its text, and a composer below it', () => {
   assert.deepEqual(render(), { x: 400, y: 192, detached: false })
   assert.deepEqual(render(COMPOSER), { x: 400, y: 328, detached: false })
+})
+
+test('a popover is centered on the end of its text that it sits at, when that takes more lines', () => {
+  wrap = 20
+  assert.deepEqual(render(), { x: 300, y: 192, detached: false })
+  assert.deepEqual(render(COMPOSER), { x: 500, y: 348, detached: false })
+  // A taller or smaller run of text on the same line is not another line.
+  wrap = 3
+  assert.equal(render().x, 400)
+})
+
+test('a popover never leaves the window sideways', () => {
+  for (const [by, x] of [[-400, 8], [500, 792]]) {
+    shift = by
+    assert.equal(render().x, x)
+    assert.equal(render(COMPOSER).x, x)
+  }
 })
 
 test('a popover never covers its own text at the edges of the window', () => {
@@ -98,6 +120,8 @@ test('a composer whose text is gone stays where it was, marked as detached', () 
 test('a composer whose text was never found is still shown', () => {
   range = null
   assert.deepEqual(render(COMPOSER), { x: 400, y: 692, detached: true })
+  window.innerWidth = 210
+  assert.equal(render(COMPOSER).x, 8)
 })
 
 test('a closed composer does not reopen where the last one was', () => {

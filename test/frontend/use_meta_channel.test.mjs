@@ -55,9 +55,9 @@ test('a burst of events is one background reload of only what changed', () => {
   mock.timers.tick(100)
   received({ event: 'activities' })
   received({ event: 'suggestions' })
-  mock.timers.tick(100)
+  mock.timers.tick(149)
   assert.deepEqual(runtime.reloads, [])
-  settle()
+  mock.timers.tick(1)
   // Not async, it would cancel an accept that is still on its way.
   assert.deepEqual(runtime.reloads, [{ only: ['suggestions', 'activities'], async: true }])
 
