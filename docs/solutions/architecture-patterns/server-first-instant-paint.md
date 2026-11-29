@@ -59,7 +59,7 @@ Any time an async client component hydrates content the server already knows —
 
 ## Examples
 
-`collapse_block_whitespace` in `app/services/document_preview_html.rb` strips the inter-block whitespace.
+`transform_children` in `app/services/document_preview_html/transformer.rb` strips the inter-block whitespace.
 
 Optimistic status + server-derived title on first paint (`app/frontend/pages/documents/show.tsx`):
 
@@ -77,7 +77,7 @@ Verification that the swap is genuinely zero-shift: a CPU-throttled Playwright r
 
 Re-measuring with a torture document (image, two Mermaid diagrams, two sketches, wide table, highlighted code) found the preview drifting from the editor by **up to 512px of cumulative block height** — every drift is a jump at the swap. The catalog of two-renderer traps, beyond the original `\n`-between-blocks one:
 
-- **Line breaks and trailing breaks**: each can add one line box on one side only. The parity contract at the top of `app/services/document_preview_html.rb` lists these and the transforms that close them; `render` there says why raw HTML is rendered and then sanitized.
+- **Line breaks and trailing breaks**: each can add one line box on one side only. The parity contract at the top of `app/services/document_preview_html.rb` lists these, and `Transformer` in `app/services/document_preview_html/transformer.rb` closes them; `render` in `document_preview_html.rb` says why raw HTML is rendered and then sanitized.
 - **Chrome-wrapped blocks**: the editor renders tables inside `.milkdown-table-block` (UI font at 0.875em, own padding — +93px vs a bare prose table) and sketches inside a bordered figure with a caption bar (+53px vs a bare height box). The preview must emit the editor's own markup/classes, not simplified stand-ins. CSS that sets their geometry belongs in `app/assets/stylesheets/application.css`, one copy for both layers, not in the code-split editor chunk.
 - **Content-dependent async heights** (Mermaid): nothing server-side can predict the rendered SVG height, so persist it — editor snapshots now carry measured figure heights keyed by an FNV hash of the diagram source (`documents.render_hints`), and both the preview skeleton and the next editor mount pre-size from the same hints. First-ever render still grows once; every load after is zero-shift.
 - **Marks vs attributes**: editor tints ride mark-derived classes (`.prov--ai`, `.sug-ins`); the preview only has sanitized data attributes. Style the attributes identically (including read-mode overrides) or the tint pops in at swap.
