@@ -116,7 +116,7 @@ afterEach(() => {
 const TYPE = { name: 'thinkroomSketch' }
 const STORED = { height: 400, scrollX: 1, scrollY: 2, zoom: 1 }
 const sceneAt = (x) => ({
-  type: 'excalidraw', version: 2, appState: {}, files: {},
+  type: 'excalidraw', version: 2, appState: { viewBackgroundColor: '#ffeeaa' }, files: {},
   elements: [{ id: 'box', type: 'rectangle', x, y: 0, width: 10, height: 10 }],
 })
 const sketch = ({ x = 0, ...data } = {}) => {
@@ -376,8 +376,10 @@ test('what opens is the sketch as redrawn by the save that came first', async ()
 
 test('a sketch that fits as stored opens without a save', async () => {
   runtime.stored = STORED
-  const { dom, mount, calls } = start()
+  const { dom, mount, preview, calls } = start()
   await null
+  assert.deepEqual(runtime.exact[0].viewport, STORED)
+  assert.equal(preview.style.height, '400px')
   fire(dom, 'click')
   assert.deepEqual(calls, [['edit', sketch().data, mount, dom]])
 })
