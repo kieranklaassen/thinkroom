@@ -458,4 +458,61 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     assert_equal [ "640", "360" ], [ imgs[0]["width"], imgs[0]["height"] ]
     assert_equal [ "800", "450" ], [ imgs[1]["width"], imgs[1]["height"] ]
   end
+
+  test "puts the Mermaid loading figure where its source is, and before it when editable" do
+    figure = '<figure class="mermaid-diagram" data-state="loading" aria-label="Mermaid diagram">' \
+      '<span class="mermaid-diagram-status" role="status">Rendering diagram…</span></figure>'
+    content = "Before\n\n```mermaid\ngraph TD\n```\n\nAfter"
+    render = ->(editable) { DocumentPreviewHtml.call(format: "markdown", content:, editable:) }
+
+    assert_equal "<p>Before</p>#{figure}<p>After</p>", render.(false)
+    assert_equal(
+      "<p>Before</p>#{figure}<pre data-language=\"mermaid\"><code>graph TD\n</code></pre><p>After</p>",
+      render.(true)
+    )
+  end
+
+  test "ignores Mermaid hints that are not a positive whole number" do
+    hash = DocumentPreviewHtml.mermaid_source_hash("graph TD")
+
+    [ 0, -5, "240", 240.5, nil ].each do |height|
+      html = DocumentPreviewHtml.call(
+        format: "markdown", content: "```mermaid\ngraph TD\n```", render_hints: { "mermaid" => { hash => height } }
+      )
+
+      assert_includes html, "mermaid-diagram"
+      refute_includes html, "min-height", height.inspect
+    end
+  end
+
+  test "reserves an image's box only when its link verifies and its size is known" do
+    blob = ActiveStorage::Blob.create_and_upload!(
+      io: StringIO.new("\x89PNG\r\n\x1A\nsized"), filename: "sized.png", content_type: "image/png"
+    )
+    path = "/rails/active_storage/blobs/redirect/#{blob.signed_id}/sized.png"
+    size = lambda do |src, label|
+      html = DocumentPreviewHtml.call(format: "html", content: %(<p><img src="#{src}" width="7" alt="#{label}"></p>))
+      img = Nokogiri::HTML5.fragment(html).at_css("img[src]")
+      [ img["width"], img["height"] ]
+    end
+
+    assert_equal [ nil, nil ], size.(path, "no size yet")
+
+    blob.update!(metadata: blob.metadata.merge("width" => 640, "height" => 360))
+
+    # The sanitizer drops a width written in the source; the known one replaces it.
+    assert_equal [ "640", "360" ], size.(path, "sized")
+    assert_equal [ "640", "360" ], size.(path.sub("redirect", "proxy"), "proxied")
+    assert_equal [ nil, nil ], size.(path.sub(blob.signed_id, "tampered"), "unverified")
+  end
+
+  test "counts each editable Mermaid pair once and a blank preview as nothing" do
+    pair = "```mermaid\ngraph TD\n```"
+    html = DocumentPreviewHtml.call(format: "markdown", content: "#{pair}\n\n#{pair}", editable: true)
+
+    # Two diagrams, and the paragraph the trailing plugin adds after the last.
+    assert_equal 3, DocumentPreviewHtml.block_count(html)
+    assert_equal 0, DocumentPreviewHtml.block_count("")
+    assert_equal 0, DocumentPreviewHtml.block_count(nil)
+  end
 end
