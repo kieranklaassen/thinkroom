@@ -48,6 +48,13 @@ registerHooks({
 })
 const { AnchoredComposer } = await import('../../app/frontend/components/anchored_composer.tsx')
 
+// Browsers match a listener's capture flag given as a boolean; Node 22's
+// removeEventListener reads it only from an options object.
+class BrowserWindow extends EventTarget {
+  addEventListener(type, listener, capture) { super.addEventListener(type, listener, { capture }) }
+  removeEventListener(type, listener, capture) { super.removeEventListener(type, listener, { capture }) }
+}
+
 const PLACED = { x: 10, y: 20, detached: false }
 const INSIDE = {}
 let events
@@ -62,7 +69,7 @@ const props = {
 beforeEach(() => {
   Object.assign(runtime, { slots: [], effects: [] })
   events = []
-  globalThis.window = new EventTarget()
+  globalThis.window = new BrowserWindow()
 })
 afterEach(() => {
   for (const slot of runtime.slots) slot?.cleanup?.()
