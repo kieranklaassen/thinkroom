@@ -244,7 +244,7 @@ test('blocks inside a quotation match as the whole quotation', () => {
 
 test('an empty block joins its neighbours but never starts or ends a match', () => {
   assert.deepEqual(target('---\n\nlone\n\n---', '**lone**'), { from: 1, to: 7 })
-  assert.deepEqual(target('aa\n\n---\n\nbb', 'aa bb'), { from: 0, to: 9 })
+  assert.deepEqual(target('aa\n\n---\n\nbb', 'aa\n\n---\n\nbb'), { from: 0, to: 9 })
 })
 
 test('spacing and line breaks do not stop a quote from matching its rendered text', () => {
@@ -252,7 +252,7 @@ test('spacing and line breaks do not stop a quote from matching its rendered tex
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', '**first** second'), { from: 0, to: 14 })
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', '**first second**'), { from: 0, to: 14 })
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', 'first second'), { from: 0, to: 14 })
-  assert.deepEqual(target('a![i](/i.png)b\n\nEnd.', '**a** b'), { from: 0, to: 5 })
+  assert.deepEqual(target('a![i](/i.png)b\n\nEnd.', '**a**![i](/i.png)b'), { from: 0, to: 5 })
   assert.deepEqual(target('On alpha beta day', '**alpha**   beta'), { from: 4, to: 14 })
 })
 
@@ -304,6 +304,19 @@ test('judging and merging read the same parsed quotes as placement, by format', 
   accept(suggestion, 'html')
   assert.deepEqual(byFormat.html.parsed, ['New.', '**shared**', 'New.'])
   assert.equal(byFormat.markdown.parsed.length, 3)
+})
+
+test('merging reads its own quote in the format of the document', () => {
+  for (const quote of [{ replaces: '**own target**' }, { anchor_text: '**own anchor**' }]) {
+    const byFormat = { markdown: countingParser(), html: countingParser() }
+    const parse = (source) => byFormat.markdown.parse(source)
+    parse.forFormat = (format) => byFormat[format].parse
+    const { accept } = open('Words.', { parse })
+    const suggestion = { body: 'New.', ...quote }
+    accept(suggestion)
+    accept(suggestion, 'html')
+    assert.deepEqual(byFormat.html.parsed, ['New.', ...Object.values(quote)])
+  }
 })
 
 test('the last two hundred parsed quotes are kept, dropping the earliest parsed', () => {
@@ -376,6 +389,12 @@ test('each way of merging reports its range and leaves the cursor after it, in o
   assert.deepEqual(merged('# A\n\nb\n\nc', { body: 'Add.', anchor_text: '# A\n\nb' }), [6, 12, 13])
   assert.deepEqual(merged(`${list}\n\nEnd.`, { body: 'Add.', anchor_text: 'a b' }), [17, 23, 24])
   assert.deepEqual(merged('One.', { body: 'Add.' }), [6, 12, 11])
+})
+
+test('blocks in place of words within a paragraph keep their own kind', () => {
+  assert.deepEqual(accepted('Say old word.\n\nEnd.', { body: '## H\n\nP.', replaces: 'old' }), [
+    ['paragraph', 'Say '], ['heading', 'H'], ['paragraph', 'P.'], ['paragraph', ' word.'], ['paragraph', 'End.'],
+  ])
 })
 
 test('a target is preferred to an anchor, and an empty target counts as none', () => {
