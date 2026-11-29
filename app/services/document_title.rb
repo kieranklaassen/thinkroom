@@ -8,7 +8,7 @@ class DocumentTitle
 
     # The title in an already parsed source (DocumentPlainText.fragment).
     def in(fragment)
-      fragment.at_xpath(".//h1")
+      fragment.at_xpath(".//h1", DocumentPlainText::NO_NAMESPACES)
         &.text
         &.squish
         &.first(MAX_LENGTH)

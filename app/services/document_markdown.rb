@@ -8,6 +8,8 @@ class DocumentMarkdown
   MAX_LINK_TEXT = 100_000_000
   MAX_COLUMNS = 1_000
   MAX_CELLS = 20_000
+  # Bytes a delimiter row's text ends with.
+  DELIMITER_END = "|: \t\v\f-".bytes.freeze
   # GFM disallowed raw HTML tags (removed from comrak in 0.56.0). Escaping them
   # before HTML5 parsing keeps raw-text/script tags from swallowing or corrupting
   # the rest of an unsafe preview render; HtmlDocumentSanitizer stays the boundary.
@@ -36,8 +38,22 @@ class DocumentMarkdown
     end
 
     def much_link_text?(source)
+      return false if longest_line(source) * most_parts(source) <= MAX_LINK_TEXT
+
       source.each_line.sum { |line| line.bytesize * parts(line) } > MAX_LINK_TEXT
     end
+
+    def longest_line(source)
+      longest = start = 0
+      while (stop = source.byteindex("\n", start))
+        longest = [ longest, stop + 1 - start ].max
+        start = stop + 1
+      end
+      [ longest, source.bytesize - start ].max
+    end
+
+    # At least the parts of all lines together, from bytes each part needs.
+    def most_parts(source) = source.count("@&:)") + (source.count("w") / 3)
 
     def parts(line)
       addresses = links = 0
@@ -66,6 +82,8 @@ class DocumentMarkdown
     # A delimiter row has one run of dashes for each column, up to the line's end,
     # and a pipe between two columns.
     def delimited_columns(line)
+      return 0 unless DELIMITER_END.include?(line.getbyte(line.end_with?("\n") ? -2 : -1))
+
       before = line.rindex(/[^|: \t\v\f\n-]/n)
       delimiters = line.byteslice((before ? before + 1 : 0)..)
       [ delimiters.squeeze("-").count("-"), delimiters.count("|") + 1 ].min

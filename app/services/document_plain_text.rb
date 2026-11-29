@@ -5,6 +5,13 @@ class DocumentPlainText
   # so its create-time recognition signal matches what this projection produces.
   MARKDOWN_PLUGINS = { table: true, strikethrough: true, tasklist: true }.freeze
 
+  # Whitespace that is not a single space already.
+  WHITESPACE_RUN = /[[:space:]&&[^ ]][[:space:]]*| [[:space:]]+/
+
+  # Given to every query of a fragment: without it, the query first reads the
+  # namespaces of every top-level block.
+  NO_NAMESPACES = {}.freeze
+
   class << self
     def call(format:, content:)
       text(readable(format:, content:), format:)
@@ -42,7 +49,7 @@ class DocumentPlainText
       pieces = []
       collected = 0
       enough = at_least
-      fragment.xpath(".//text()").each do |node|
+      fragment.xpath(".//text()", NO_NAMESPACES).each do |node|
         piece = node.text
         pieces << piece
         next unless at_least
@@ -62,7 +69,11 @@ class DocumentPlainText
     private
 
     def normalize(pieces)
-      pieces.join(BLOCK_SEPARATOR).squish.gsub(/\s+([.,;:!?])/, '\1')
+      # String#squish, without replacing each single space by itself.
+      text = pieces.join(BLOCK_SEPARATOR)
+      text.gsub!(WHITESPACE_RUN, " ")
+      text.strip!
+      text.gsub(/ ([.,;:!?])/, '\1')
     end
 
     def replace_sketches(fragment, format:)
@@ -75,9 +86,10 @@ class DocumentPlainText
             format_version: node["data-format-version"]
           )
         end
-      elsif fragment.at_xpath(".//pre")
-        # A CSS search visits every top-level block, so it waits for a code block.
-        fragment.css('pre[lang="excalidraw"] > code').each do |node|
+      else
+        # A CSS search would start over at every top-level block, and a path that
+        # starts with ".//" would miss a top-level one.
+        fragment.xpath("descendant::pre[@lang='excalidraw']/code", NO_NAMESPACES).each do |node|
           # A malformed body (unparseable, non-Hash, missing scene, or a value
           # that can't be re-encoded) returns nil and is left visible instead of
           # raising — the same outcome MarkdownSketchAudit reports as unrecognized.

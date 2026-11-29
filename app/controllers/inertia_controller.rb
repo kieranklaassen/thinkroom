@@ -11,10 +11,17 @@ class InertiaController < ApplicationController
   # with "conflicting chdir during another chdir block", silently dropping
   # live updates. Serialize it, and reuse the last good digest if another
   # chdir (vite autoBuild) is mid-flight.
+  #
+  # Without autoBuild (production) the assets and their manifest are fixed while
+  # the process runs, so the sources are read once.
   DIGEST_LOCK = Mutex.new
 
   def self.safe_vite_digest
-    DIGEST_LOCK.synchronize { @last_digest = ViteRuby.digest }
+    DIGEST_LOCK.synchronize do
+      next @last_digest if @last_digest && !ViteRuby.config.auto_build
+
+      @last_digest = ViteRuby.digest
+    end
   rescue RuntimeError
     @last_digest
   end

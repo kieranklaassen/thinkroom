@@ -113,4 +113,20 @@ class DocumentPlainTextTest < ActiveSupport::TestCase
     fragment = DocumentPlainText.fragment(format: "markdown", content:)
     assert_operator DocumentPlainText.text(fragment, format: "markdown", at_least: 50).length, :<, full.length
   end
+
+  test "sketch fences are read at the top level and inside other blocks" do
+    fence = "```excalidraw\n#{JSON.generate(id: "s1", formatVersion: 1, description: "Flow",
+                                             scene: { type: "excalidraw", version: 2, elements: [], appState: {}, files: {} })}\n```"
+    content = [ fence, fence.gsub(/^/, "> "), "- item\n\n#{fence.gsub(/^/, "  ")}" ].join("\n\n")
+
+    assert_equal "Sketch: Flow Sketch: Flow item Sketch: Flow", DocumentPlainText.call(format: "markdown", content:)
+  end
+
+  test "whitespace of every kind is collapsed as String#squish does" do
+    nbsp, em_space, line_separator = "\u00A0", "\u2003", "\u2028"
+    [ " a  b ", "a#{nbsp}b", "a #{em_space}b", "a\t\n b", "#{line_separator}a#{nbsp} #{nbsp}b#{nbsp}", "a b#{nbsp}" ].each do |text|
+      assert_equal text.squish, DocumentPlainText.call(format: "html", content: "<p>#{text}</p>"), text.inspect
+    end
+    assert_equal "a, b. c!", DocumentPlainText.call(format: "html", content: "<p>a , b#{nbsp}. <b>c</b> !</p>")
+  end
 end
