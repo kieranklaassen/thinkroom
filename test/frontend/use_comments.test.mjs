@@ -41,7 +41,8 @@ function commit() {
 }
 
 const stub = (source) => `data:text/javascript,${encodeURIComponent(`const r = globalThis.useCommentsRuntime\n${source}`)}`
-// The document is plain text, so a position is an index into it.
+// The document is plain text, so a position is an index into it. Text typed at
+// a bound position pushes it along, unless it is bound to what comes before.
 const STUBS = {
   react: stub(`
     export const { useState, useCallback, useEffect } = r
@@ -57,7 +58,7 @@ const STUBS = {
   '../../editor/comment_anchors': stub('export const findCommentAnchorRange = (doc, text) => doc.find(text)'),
   '../../editor/collab_positions': stub(`
     export const toRelativePosition = (_state, pos, assoc = 0) => r.unbindable === pos ? null : { pos, assoc }
-    export const fromRelativePosition = (state, { pos }) => state.lost ? null : pos + state.shift
+    export const fromRelativePosition = (state, { pos, assoc }) => state.lost ? null : pos + state.shift + (state.typedAt === pos && assoc >= 0 ? 1 : 0)
   `),
   '../../lib/highlights': stub(`
     export const domRange = (_view, from, to) => ({ from, to })
@@ -176,9 +177,8 @@ test('checking for a saved comment hides only a lost connection and always keeps
   }
 })
 
-// Text in 'Alpha beta. Alpha gamma.', whose two sentences are its paragraphs.
-function editorView({ from = 0, to = 0 } = {}) {
-  const text = 'Alpha beta. Alpha gamma.'
+// Two sentences, or the text given, where | parts one block from the next.
+function editorView({ from = 0, to = 0, text = 'Alpha beta. Alpha gamma.' } = {}) {
   const view = {
     focused: 0,
     focus: () => { view.focused += 1 },
@@ -188,7 +188,10 @@ function editorView({ from = 0, to = 0 } = {}) {
       doc: {
         text,
         get content() { return { size: this.text.length } },
-        textBetween(start, end) { return this.text.slice(start, end) },
+        textBetween(start, end, separator = '') {
+          if (end > this.text.length) throw new RangeError('Out of range')
+          return this.text.slice(start, end).replaceAll('|', separator)
+        },
         find(quote) {
           const start = this.text.indexOf(quote)
           return start < 0 ? null : { from: start, to: start + quote.length }
@@ -205,7 +208,7 @@ function editorView({ from = 0, to = 0 } = {}) {
 // A caret inside the paragraph that starts and ends at these positions.
 function caret(view, start, end) {
   view.state.selection.$from = {
-    depth: 1, parent: { content: { size: end - start }, textBetween: (from, to) => view.state.doc.text.slice(start + from, start + to) },
+    depth: 1, parent: { content: { size: end - start }, textBetween: (from, to, separator) => view.state.doc.textBetween(start + from, start + to, separator) },
     start: () => start, end: () => end,
   }
   return view
@@ -276,6 +279,7 @@ test('a posted comment is sent and shown at once, and only one is posted at a ti
 
 test('a blank comment, or one from someone who cannot comment, is not posted', () => {
   open().render().submitComment(' \n', null)
+  assert.deepEqual(runtime.visits, [])
   open({ canComment: false }).render().submitComment('My draft', null)
   assert.deepEqual(runtime.visits, [])
 })
@@ -405,11 +409,12 @@ test('resolving marks only its comment, and asks once', () => {
 test('a comment that cannot be resolved is not asked about', () => {
   const placeholder = { ...COMMENT, id: -5 }
   const done = { ...COMMENT, resolved: true }
-  open({ comments: [placeholder] }).render().resolveComment(placeholder)
-  open({ comments: [] }).render().resolveComment(COMMENT)
-  open({ comments: [done] }).render().resolveComment(COMMENT)
-  open({ canComment: false }).render().resolveComment(COMMENT)
-  assert.deepEqual(runtime.visits, [])
+  for (const [props, comment] of [
+    [{ comments: [placeholder] }, placeholder], [{ comments: [] }, COMMENT], [{ comments: [done] }, COMMENT], [{ canComment: false }, COMMENT],
+  ]) {
+    open(props).render().resolveComment(comment)
+    assert.deepEqual(runtime.visits, [])
+  }
 })
 
 test('an unconfirmed resolve says so and reloads until that comment is confirmed', () => {
@@ -423,14 +428,15 @@ test('an unconfirmed resolve says so and reloads until that comment is confirmed
     assert.equal(lastVisit('reload').onHttpException({ status: 500 }), false)
     assert.equal(page.render().commentNotice, UNRESOLVED)
 
-    page.render().resolveComment({ ...COMMENT, id: 9 })
-    lastVisit('patch').onSuccess()
-    lastVisit('patch').onFinish()
-    assert.equal(page.render().commentNotice, UNRESOLVED)
-    page.render().resolveComment(COMMENT)
-    lastVisit('patch').onSuccess()
-    lastVisit('patch').onFinish()
-    assert.equal(page.render().commentNotice, null)
+    const resolveNext = (id, settle) => {
+      page.render().resolveComment({ ...COMMENT, id })
+      settle(lastVisit('patch'))
+      lastVisit('patch').onFinish()
+      return page.render().commentNotice
+    }
+    assert.equal(resolveNext(9, (o) => o.onCancel()), UNRESOLVED)
+    assert.equal(resolveNext(9, (o) => o.onSuccess()), UNRESOLVED)
+    assert.equal(resolveNext(7, (o) => o.onSuccess()), null)
   }
 })
 
@@ -460,6 +466,8 @@ test('the composer binds the selection, else the clicked paragraph, else the uni
   }
   assert.deepEqual(range(editorView({ from: 12, to: 17 }), 'Alpha'), { from: 12, to: 17 })
   assert.deepEqual(range(caret(editorView(), 12, 24), 'Alpha gamma.'), { from: 12, to: 24 })
+  assert.deepEqual(range(editorView({ from: 0, to: 11, text: 'First|block. Rest' }), 'First\nblock'), { from: 0, to: 11 })
+  assert.deepEqual(range(caret(editorView({ text: 'First|block. Rest' }), 0, 12), 'First\nblock.'), { from: 0, to: 12 })
   // A selection or paragraph that is not the quote does not stand in for it.
   assert.deepEqual(range(caret(editorView({ from: 12, to: 17 }), 12, 24), 'beta'), { from: 6, to: 10 })
   assert.equal(range(editorView(), 'absent'), null)
@@ -477,6 +485,10 @@ test('a composer range follows edits, and once lost stays lost', () => {
   moved.view.state.shift = 4
   assert.deepEqual(moved.render().getComposerRange(), { from: 16, to: 21 })
 
+  const typed = opened()
+  typed.view.state.typedAt = 17
+  assert.deepEqual(typed.render().getComposerRange(), { from: 12, to: 17 })
+
   for (const lose of [
     (state) => { state.doc.text = 'Alpha beta. Other gamma.' },
     (state) => { state.lost = true },
@@ -491,10 +503,13 @@ test('a composer range follows edits, and once lost stays lost', () => {
     assert.equal(page.render().getComposerRange(), null)
   }
 
-  const unbound = open({ viewRef: { current: editorView({ from: 12, to: 17 }) } })
-  runtime.unbindable = 17
-  unbound.render().openComposer('Alpha')
-  assert.equal(unbound.render().getComposerRange(), null)
+  // An end that cannot be bound leaves no range, not even an earlier draft's.
+  for (const end of [12, 17]) {
+    const unbound = opened()
+    runtime.unbindable = end
+    unbound.render().openComposer('Alpha')
+    assert.equal(unbound.render().getComposerRange(), null)
+  }
 
   const closed = opened()
   closed.render().cancelComposer()
