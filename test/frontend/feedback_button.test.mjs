@@ -145,6 +145,10 @@ for (const [what, fail, message] of [
     assert.deepEqual(runtime.downloads, [['one.zip', kept.archive]])
 
     page.press('Retry upload')
+    await fail(page)
+    assert.deepEqual([page.message(), page.buttons()], [message, KEEPS])
+
+    page.press('Retry upload')
     assert.deepEqual(page.buttons(), [])
     assert.equal(await requests.at(-1).options.body.get('archive').text(), 'one')
     await page.answer(201, { id: 7, status: 'running' })

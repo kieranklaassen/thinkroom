@@ -25,7 +25,7 @@ Add tests for `app/frontend/editor/slash_menu.ts`, `app/frontend/pages/documents
 
 ### Problem Frame
 
-No file in `test/frontend` loads these modules. The browser checks in `script/` walk their ordinary paths: opening the slash menu and inserting a sketch, findings painting after a run, demoting on overlap and clearing on leaving the mode, the reviewers panel's counts and switches, the feedback button's presence, and a pointer appearing and clearing. Failures, races, and edited documents are unchecked.
+No file in `test/frontend` tests these modules directly. The browser checks in `script/` walk their ordinary paths: opening the slash menu and inserting a sketch, findings painting after a run, demoting on overlap and clearing on leaving the mode, the reviewers panel's counts and switches, the feedback button's presence, and a pointer appearing and clearing. Failures, races, and edited documents are unchecked.
 
 ### Requirements
 
