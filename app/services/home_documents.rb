@@ -1,5 +1,4 @@
-# The documents a viewer's home page lists, as row props, with the date and part
-# of day it greets them by. Every method runs
+# The documents a viewer's home page lists, as row props. Every method runs
 # only the queries its own list needs, and lists that share a query share its
 # result, so the page can ask for any subset on a partial reload.
 class HomeDocuments

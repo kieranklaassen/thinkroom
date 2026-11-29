@@ -15,10 +15,9 @@ class DocumentPage
 
   def formattable? = @document.formattable?(**@preview_options)
 
-  # The document as text, for a page that cannot format it.
-  def source = @document.current_content.to_s.scrub.tr("\0", "�")
+  def source = @document.current_content.to_s.scrub.tr("\0", "\uFFFD")
 
-  # The `document` prop. `display_title` is passed when the caller has parsed it.
+  # `display_title` is nil unless the caller already parsed it for the social card.
   def props(seed_granted:, seed_claim:, display_title:)
     content_html = preview_or_source
     yjs_state_b64 = embedded_yjs_state_b64
