@@ -576,6 +576,26 @@ test('a step measures from the start of the passage, and a later selection takes
   assert.equal(calls.at(-1), 'focus')
 })
 
+test('a step on a short screen reveals the passage two fifths of the way down', () => {
+  const page = targeting()
+  const view = makeView()
+  page.handleRef.current = { editor: { action: (run) => run({ get: () => view }) } }
+  window.innerHeight = 500
+  runtime.span = SPAN
+  page.hook.navigateProvenance('ai', { isConnected: true, focus: () => {} }, true)
+  assert.deepEqual(window.scrolls, [{ top: 300, behavior: 'instant' }])
+})
+
+test('closing without a step control returns focus to the view that last reported a selection', () => {
+  const page = targeting()
+  const earlier = makeView()
+  const latest = makeView()
+  page.hook.handleSelection(earlier)
+  page.hook.handleSelection(latest)
+  page.hook.closeReview()
+  assert.deepEqual([earlier.focuses, latest.focuses], [0, 1])
+})
+
 test('outside clicks are heard before the page can stop them', () => {
   const added = []
   const page = targeting()
