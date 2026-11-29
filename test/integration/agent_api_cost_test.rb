@@ -77,6 +77,16 @@ class AgentApiCostTest < ActionDispatch::IntegrationTest
     assert_equal "Keep this text.", response.parsed_body["plain_text"]
   end
 
+  test "a document write starts no CSS search, which runs once for every top-level block" do
+    [ [ "markdown", MARKDOWN ], [ "html", "<h1>T</h1><p>One <img></p>" ] ].each do |format, content|
+      searches = count_calls(Nokogiri::CSS, :xpath_for) do
+        post api_docs_path, params: { format:, content: }, headers: @headers, as: :json
+      end
+      assert_response :created
+      assert_equal 0, searches, format
+    end
+  end
+
   test "a document's text follows its content" do
     document = Document.create!(title: "T", seed_content: "one")
     assert_equal "one", document.plain_text

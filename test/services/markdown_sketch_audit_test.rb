@@ -157,4 +157,14 @@ class MarkdownSketchAuditTest < ActiveSupport::TestCase
     payload = { id: "flow1", formatVersion: 1, scene: { type: "excalidraw", version: 2, elements: [], **scene } }
     MarkdownSketchAudit.call("```excalidraw\n#{JSON.generate(payload)}\n```").unrecognized?
   end
+
+  test "counts fences wherever they are nested" do
+    fence = valid_fence
+    quoted = fence.gsub(/^/, "> ")
+    listed = "- item\n\n" + "```excalidraw\n{broken\n```".gsub(/^/, "  ")
+    result = MarkdownSketchAudit.call([ fence, quoted, listed, "```ruby\nexcalidraw\n```" ].join("\n\n"))
+
+    assert_equal 3, result.fence_count
+    assert_equal 1, result.unrecognized_count
+  end
 end

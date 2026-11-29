@@ -12,6 +12,11 @@ class DocumentPlainText
   # namespaces of every top-level block.
   NO_NAMESPACES = {}.freeze
 
+  # A CSS search would start over at every top-level block, and a path that
+  # starts with ".//" would miss a top-level one.
+  MARKDOWN_SKETCHES = "descendant::pre[@lang='excalidraw']/code".freeze
+  HTML_SKETCHES = "descendant::*[@data-thinkroom-sketch][local-name()='figure']".freeze
+
   class << self
     def call(format:, content:)
       text(readable(format:, content:), format:)
@@ -79,7 +84,7 @@ class DocumentPlainText
 
     def replace_sketches(fragment, format:)
       if format == "html"
-        fragment.css("figure[data-thinkroom-sketch]").each do |node|
+        fragment.xpath(HTML_SKETCHES, NO_NAMESPACES).each do |node|
           replace_with_semantics(
             node,
             scene: node["data-scene"],
@@ -88,9 +93,7 @@ class DocumentPlainText
           )
         end
       else
-        # A CSS search would start over at every top-level block, and a path that
-        # starts with ".//" would miss a top-level one.
-        fragment.xpath("descendant::pre[@lang='excalidraw']/code", NO_NAMESPACES).each do |node|
+        fragment.xpath(MARKDOWN_SKETCHES, NO_NAMESPACES).each do |node|
           # A malformed body (unparseable, non-Hash, missing scene, or a value
           # that can't be re-encoded) returns nil and is left visible instead of
           # raising — the same outcome MarkdownSketchAudit reports as unrecognized.
