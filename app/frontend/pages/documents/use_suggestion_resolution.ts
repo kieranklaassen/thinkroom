@@ -43,17 +43,17 @@ export async function reopenSuggestion(suggestionId: number, by: string): Promis
 
 /** Asks the server to resolve one row; its card clears optimistically. */
 function patchSuggestion(
-  suggestion: SuggestionPayload,
+  suggestionId: number,
   resolution: 'accept' | 'reject',
   by: string,
   onSuccess?: () => void,
 ) {
   router
     .optimistic((props: { suggestions?: SuggestionPayload[] }) => ({
-      suggestions: (props.suggestions ?? []).filter((s) => s.id !== suggestion.id),
+      suggestions: (props.suggestions ?? []).filter((s) => s.id !== suggestionId),
     }))
     .patch(
-      `/suggestions/${suggestion.id}/${resolution}`,
+      `/suggestions/${suggestionId}/${resolution}`,
       { by },
       {
         preserveScroll: true,
@@ -94,7 +94,7 @@ export function useSuggestionResolution({
         setSuggestionNotice(NOT_APPLICABLE_NOTICES[applicability.reason])
         return
       }
-      patchSuggestion(suggestion, 'accept', identityName, () => {
+      patchSuggestion(suggestion.id, 'accept', identityName, () => {
         const editor = handleRef.current?.editor
         if (!editor) return
         const merged = applySuggestion(editor, suggestion, contentFormat)
@@ -115,7 +115,7 @@ export function useSuggestionResolution({
   const rejectSuggestion = useCallback(
     (suggestion: SuggestionPayload) => {
       if (suggestion.id < 0) return
-      patchSuggestion(suggestion, 'reject', identityName)
+      patchSuggestion(suggestion.id, 'reject', identityName)
     },
     [identityName],
   )

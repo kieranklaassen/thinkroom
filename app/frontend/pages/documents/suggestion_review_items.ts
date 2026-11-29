@@ -7,7 +7,7 @@ type Actions = Pick<ReviewableSuggestion, 'accept' | 'reject'>
 /** The card of a server row. */
 export function rowItem(
   suggestion: SuggestionPayload,
-  range: { from: number; to: number } | null,
+  range: ReviewableSuggestion['range'],
   actions: Actions,
 ): ReviewableSuggestion {
   const machine = suggestion.author_kind !== 'human'

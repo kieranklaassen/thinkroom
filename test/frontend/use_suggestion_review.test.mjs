@@ -41,12 +41,21 @@ const STUBS = {
   `),
   '@milkdown/kit/core': stub('export const editorViewCtx = "view", parserCtx = "parser", schemaCtx = "schema"'),
   '../../editor/suggestions': stub(`
-    export const suggestionApplicability = (_editor, { id }) => r.blocked.has(id) ? { ok: false, reason: r.blocked.get(id) } : { ok: true }
-    export const applySuggestion = (editor, { id }) => r.merge(editor, id)
-    export const findSuggestionTarget = (_doc, _parser, search) => r.ranges.get(search) ?? null
+    export const suggestionApplicability = (_editor, { id }, format) => {
+      r.formats.push(['judge', format])
+      return r.blocked.has(id) ? { ok: false, reason: r.blocked.get(id) } : { ok: true }
+    }
+    export const applySuggestion = (editor, { id }, format) => {
+      r.formats.push(['apply', format])
+      return r.merge(editor, id)
+    }
+    export const findSuggestionTarget = (_doc, _parser, search, format) => {
+      r.formats.push(['find', format])
+      return r.ranges.get(search) ?? null
+    }
     export const flashMergedRange = (editor, range) => r.flashed.push({ editor, range })
   `),
-  '../../editor/document_format': stub('export const sourceParser = () => () => {}'),
+  '../../editor/document_format': stub('export const sourceParser = (format) => { r.formats.push(["parse", format]); return () => {} }'),
   '../../editor/suggest_changes': stub(`
     export const collectInlineSuggestions = () => r.inline
     export const acceptInlineSuggestion = (_view, id) => { r.resolved.push(['accept', id]); return r.acted }
@@ -73,7 +82,7 @@ beforeEach(() => {
   mock.restoreAll()
   runtime.warn = mock.method(console, 'warn', () => {})
   Object.assign(runtime, {
-    slots: [], visits: [], reloads: [], requests: [], merged: [], inline: [], resolved: [], flashed: [], acted: true,
+    slots: [], visits: [], reloads: [], requests: [], merged: [], inline: [], resolved: [], flashed: [], formats: [], acted: true,
     blocked: new Map(), ranges: new Map(), unmergeable: new Set(), throwing: new Set(),
     merge(_editor, id) {
       if (runtime.throwing.has(id)) throw new Error('cannot merge')
@@ -337,8 +346,8 @@ test('resolving a suggestion keeps the scroll place and asks only for suggestion
   page.item(1).reject()
   assert.deepEqual(runtime.visits.map(({ data }) => data), [{ by: 'Ada' }, { by: 'Ada' }])
   for (const { options, change } of runtime.visits) {
-    const { only, async, preserveScroll } = options
-    assert.deepEqual({ only, async, preserveScroll }, { ...RELOAD, preserveScroll: true })
+    const { onSuccess: _onSuccess, onFinish: _onFinish, ...visit } = options
+    assert.deepEqual(visit, { ...RELOAD, preserveScroll: true })
     assert.deepEqual(change({}), { suggestions: [] })
   }
 })
@@ -382,14 +391,14 @@ test('an accept asked for while no editor is there sends nothing', () => {
 })
 
 test('a card says who suggests what', () => {
-  runtime.inline = [tracked(), tracked({ id: 's2', author: '', insertedText: '', deletedText: 'gone', from: 90, to: 900 })]
-  runtime.ranges.set('old 1', { from: 1, to: 4 })
-  const page = open([suggestion(1, { intent: 'Shorter' }), suggestion(2, { author_kind: 'human', author_name: 'Lin' })])
+  runtime.inline = [tracked(), tracked({ id: 's2', author: '', insertedText: '', deletedText: 'gone', from: 101, to: 900 })]
+  runtime.ranges.set('old 1', { from: 1, to: 4 }).set('anchor', { from: 8, to: 9 })
+  const page = open([suggestion(1, { intent: 'Shorter' }), suggestion(2, { author_kind: 'human', author_name: 'Lin', replaces: '', anchor_text: 'anchor' })])
   assert.deepEqual(page.render().items.map(({ accept: _accept, reject: _reject, ...shown }) => shown), [
     { key: 'inline-s1', authorName: 'Grace', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: null, newText: 'new', canResolve: true, inline: true, markerTitle: '✎ Grace suggested an edit', range: { from: 3, to: 7 } },
-    { key: 'inline-s2', authorName: 'Someone', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: 'gone', newText: null, canResolve: true, inline: true, markerTitle: '✎ Someone suggested an edit', range: { from: 90, to: 100 } },
+    { key: 'inline-s2', authorName: 'Someone', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: 'gone', newText: null, canResolve: true, inline: true, markerTitle: '✎ Someone suggested an edit', range: { from: 100, to: 100 } },
     { key: 'row-1', authorName: 'Scout', chipKind: 'agent', glyph: '✦', intent: 'Shorter', oldText: 'old 1', newText: 'New.', canResolve: true, inline: false, markerTitle: '✦ Scout — Shorter', range: { from: 1, to: 4 } },
-    { key: 'row-2', authorName: 'Lin', chipKind: 'human', glyph: null, intent: null, oldText: 'old 2', newText: 'New.', canResolve: true, inline: false, markerTitle: 'Lin', range: null },
+    { key: 'row-2', authorName: 'Lin', chipKind: 'human', glyph: null, intent: null, oldText: '', newText: 'New.', canResolve: true, inline: false, markerTitle: 'Lin', range: null },
   ])
 })
 
@@ -552,4 +561,20 @@ test('a suggestion is resolved under the name the reader goes by now', () => {
   page.item(1).accept()
   page.item(1).reject()
   assert.deepEqual(runtime.visits.map(({ data }) => data), [{ by: 'Lin' }, { by: 'Lin' }])
+})
+
+test('suggestions are placed, judged and merged in the format of the document', async () => {
+  const page = open([suggestion(1)])
+  page.contentFormat = 'html'
+  page.item(1).accept()
+  runtime.visits[0].options.onSuccess()
+  const single = runtime.formats.splice(0)
+  const { done, request } = acceptAll(page)
+  await answer(request, true, granted(1))
+  await done
+  for (const formats of [single, runtime.formats]) {
+    assert.deepEqual(formats.filter(([, format]) => format !== 'html'), [])
+    assert.deepEqual(['judge', 'apply'].filter((step) => !formats.some(([name]) => name === step)), [])
+  }
+  assert.deepEqual(single.slice(0, 2), [['parse', 'html'], ['find', 'html']])
 })

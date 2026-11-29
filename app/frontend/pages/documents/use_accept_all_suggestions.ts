@@ -119,7 +119,6 @@ export function useAcceptAllSuggestions({
         const { accepted } = (await response.json()) as { accepted: SuggestionPayload[] }
         // Live handle: the editor can remount during the awaits above.
         const failedIds = mergeGranted(accepted, handleRef, contentFormat)
-        // Each reopen is an independent PATCH, so they run in parallel.
         const reopenResults = await Promise.all(
           failedIds.map((id) => reopenSuggestion(id, identityName)),
         )
