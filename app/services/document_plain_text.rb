@@ -21,15 +21,12 @@ class DocumentPlainText
     # once and reads the title (DocumentTitle.in) before the text, which
     # replaces sketches in place.
     def fragment(format:, content:)
-      source = content.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "�")
-      html = if format == "html"
-        source
-      else
-        # Nothing here reads heading ids.
-        DocumentMarkdown.to_html(source, options: { extension: { header_ids: nil } }, plugins: MARKDOWN_PLUGINS)
-      end
+      DocumentHtml.parse(format == "html" ? utf8(content) : markdown_html(content))
+    end
 
-      DocumentHtml.parse(html)
+    # Nothing that reads this needs heading ids.
+    def markdown_html(content)
+      DocumentMarkdown.to_html(utf8(content), options: { extension: { header_ids: nil } }, plugins: MARKDOWN_PLUGINS)
     end
 
     # For readers: a source too complex to parse is one text, itself, with no
@@ -67,6 +64,10 @@ class DocumentPlainText
     end
 
     private
+
+    def utf8(content)
+      content.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "�")
+    end
 
     def normalize(pieces)
       # String#squish, without replacing each single space by itself.

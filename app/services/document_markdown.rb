@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 # The one render of document Markdown. A document with very many addresses, or
 # very many links in one line, shows the bare ones as text; written links stay
 # links. One with very large tables shows its tables as text.
