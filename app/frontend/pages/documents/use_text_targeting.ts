@@ -22,10 +22,10 @@ import {
   type ReviewState,
 } from '../../editor/provenance'
 import type { EditorMode } from '../../components/mode_control'
+import type { ReviewableSuggestion } from '../../components/suggestion_card'
 import { clearHighlight, domRange, setHighlight } from '../../lib/highlights'
 import type { OwnershipPayload } from '../../types/payloads'
 import type { TextTarget } from './use_floating_chrome'
-import type { useSuggestionReview } from './use_suggestion_review'
 
 // Server-side anchor cap is 10 KB; a truncated anchor still matches as a
 // prefix within the block (findTextRange matches the exact search string).
@@ -38,8 +38,6 @@ const capAnchor = (text: string): string => {
   return new TextDecoder().decode(bytes.slice(0, ANCHOR_BYTE_CAP)).replace(/�+$/, '')
 }
 
-type ReviewItems = ReturnType<typeof useSuggestionReview>['items']
-
 interface Options {
   viewRef: RefObject<EditorView | null>
   handleRef: RefObject<EditorHandle | null>
@@ -47,7 +45,7 @@ interface Options {
   ownershipRef: RefObject<OwnershipPayload>
   textTarget: TextTarget | null
   setTextTarget: Dispatch<SetStateAction<TextTarget | null>>
-  reviewItems: ReviewItems
+  reviewItems: ReviewableSuggestion[]
   isMobile: boolean
   openSuggestionSheet: (key: string) => void
 }
@@ -68,7 +66,7 @@ const editorView = (handle: EditorHandle): EditorView =>
 // Review items carry ranges from the same parser-aware matcher the cards
 // anchor with, resolved once per doc version, so this is a plain containment
 // check instead of per-suggestion document scans.
-const suggestionAt = (items: ReviewItems, pos: number) =>
+const suggestionAt = (items: ReviewableSuggestion[], pos: number) =>
   items.find((item) => !item.inline && item.range && pos >= item.range.from && pos <= item.range.to)
 
 type Choice = TextTarget | { kind: 'suggestion'; key: string } | null
@@ -77,7 +75,7 @@ type Choice = TextTarget | { kind: 'suggestion'; key: string } | null
  *  selection → mobile suggestion tap → click-to-comment → AI review span. */
 function chooseTarget(
   view: EditorView,
-  { mode, isMobile, reviewItems }: { mode: EditorMode; isMobile: boolean; reviewItems: ReviewItems },
+  { mode, isMobile, reviewItems }: { mode: EditorMode; isMobile: boolean; reviewItems: ReviewableSuggestion[] },
 ): Choice {
   // Only require focus when the view is editable: in Comment mode the
   // root is contenteditable=false, which browsers never focus, so
