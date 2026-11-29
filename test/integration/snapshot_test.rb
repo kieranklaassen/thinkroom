@@ -300,6 +300,61 @@ class SnapshotTest < ActionDispatch::IntegrationTest
     assert_equal 1, @document.reload.provenance_spans.length
   end
 
+  test "span fields are coerced the same with and without an unknown key beside them" do
+    spans = [
+      { text: "x" * 300, chars: "0x10", state: "endorsed", author: "  Scout  ", kind: "ai" },
+      { kind: "human", state: "pending", chars: 2.9 },
+      { kind: "human", state: "pending", chars: 3, author: nil, text: false },
+      { kind: "human", state: "pending", chars: 4, author: 7, text: true },
+      { kind: "human", state: "pending", chars: nil },
+      {}
+    ]
+    stored = [ spans, spans.map { |span| span.merge("kind(1i)": "ai", extra: { a: [ 1 ] }) } ].map do |list|
+      post document_snapshot_path(@document.slug), params: { markdown: "ok", spans: list }, as: :json
+      assert_response :ok
+      @document.reload.provenance_spans
+    end
+
+    assert_equal [
+      { "kind" => "ai", "author" => "Scout", "state" => "endorsed", "chars" => 16, "text" => "x" * 280 },
+      { "kind" => "human", "author" => "", "state" => "pending", "chars" => 2, "text" => "" },
+      { "kind" => "human", "author" => "", "state" => "pending", "chars" => 3, "text" => "false" },
+      { "kind" => "human", "author" => "7", "state" => "pending", "chars" => 4, "text" => "true" }
+    ], stored.first
+    assert_equal stored.first, stored.last
+  end
+
+  test "nested span values are dropped field by field" do
+    plain = { kind: "human", author: "A", state: "pending", chars: 1, text: "t" }
+    nested = [ [ "human" ], [], { a: 1 } ]
+    spans = plain.keys.product(nested).map { |key, value| plain.merge(key => value) }
+    post document_snapshot_path(@document.slug), params: { markdown: "ok", spans: }, as: :json
+
+    assert_response :ok
+    expected = %w[author text].flat_map { |key| [ plain.stringify_keys.merge(key => "") ] * nested.size }
+    assert_equal expected, @document.reload.provenance_spans
+  end
+
+  test "unpermitted span names are still reported, and only those" do
+    plain = { kind: "human", author: "A", state: "pending", chars: 1, text: "t" }
+    previous = ActionController::Parameters.action_on_unpermitted_parameters
+    ActionController::Parameters.action_on_unpermitted_parameters = :log
+    reported = []
+    collect = ->(*, payload) { reported << payload[:keys] }
+    ActiveSupport::Notifications.subscribed(collect, "unpermitted_parameters.action_controller") do
+      post document_snapshot_path(@document.slug), params: {
+        markdown: "ok",
+        spans: [ plain, plain.merge(extra: 1), plain.merge(text: [ 1 ]), plain.merge(action: "x"), plain.except(:text) ]
+      }, as: :json
+    end
+
+    assert_response :ok
+    assert_equal [ [ "extra" ], [ "text" ] ], reported
+    assert_equal 5, @document.reload.provenance_spans.length
+  ensure
+    ActionController::Parameters.action_on_unpermitted_parameters = previous
+  end
+
   test "durable sync update persists and broadcasts the Yjs diff" do
     ydoc = Y::Doc.new
     ydoc.get_text("task") << "checked"
