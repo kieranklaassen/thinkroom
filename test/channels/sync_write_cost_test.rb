@@ -5,13 +5,19 @@ require "test_helper"
 class SyncWriteCostTest < ActionCable::Channel::TestCase
   tests SyncChannel
 
+  TRANSACTION = /\A(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i
+
   def queries_during
-    queries = []
+    statements_during { yield }.reject { |sql| sql.match?(TRANSACTION) }
+  end
+
+  def statements_during
+    statements = []
     subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
-      queries << payload[:sql] unless payload[:name] == "SCHEMA" || payload[:sql].match?(/\A(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/i)
+      statements << payload[:sql] unless payload[:name] == "SCHEMA"
     end
     yield
-    queries
+    statements
   ensure
     ActiveSupport::Notifications.unsubscribe(subscriber)
   end
@@ -48,6 +54,16 @@ class SyncWriteCostTest < ActionCable::Channel::TestCase
     assert_equal 1, queries.size, queries.join("\n")
     assert queries.sole.start_with?('SELECT "documents".*')
     assert_equal({ "type" => "ack", "seq" => 2 }, transmissions.last)
+  end
+
+  # A frame's transaction is a savepoint here, inside the test's own.
+  test "that one read happens inside the frame's transaction" do
+    kinds = /\A(?:SELECT "documents"|INSERT|SELECT COUNT|SAVEPOINT|RELEASE)/
+    update = statements_during { send_frame "update", edit("word "), 2 }
+    empty = statements_during { send_frame "sync-reply", YjsPersistence::EMPTY_UPDATE, 3 }
+
+    assert_equal [ "SAVEPOINT", 'SELECT "documents"', "INSERT", "SELECT COUNT", "RELEASE" ], update.map { |sql| sql[kinds] || sql }
+    assert_equal [ "SAVEPOINT", 'SELECT "documents"', "RELEASE" ], empty.map { |sql| sql[kinds] || sql }
   end
 
   test "that one read still sees access and content changed since the channel joined" do
