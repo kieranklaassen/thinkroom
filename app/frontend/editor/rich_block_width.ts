@@ -236,7 +236,6 @@ const dropOrphanedHandles = (handles: Handles, sizeObserver: ResizeObserver | nu
   })
 }
 
-// Runs at most once a frame, however often it is scheduled.
 const oncePerFrame = (run: () => void) => {
   let frame: number | null = null
   return {

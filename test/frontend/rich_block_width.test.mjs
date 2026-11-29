@@ -252,6 +252,12 @@ test('arrow keys move the edge the way they point, further with Shift', () => {
   assert.deepEqual(arrow(page, 'ArrowLeft', true).sent, [{ width: 704, commit: true }])
 })
 
+test('an arrow key reads the block, then the prose, once each', () => {
+  const { handle } = handled()
+  arrow(handle, 'ArrowLeft')
+  assert.deepEqual(log, ['read pre', 'read prose', { width: 832, commit: true }])
+})
+
 test('arrow keys stop at the bounds and announce whole pixels', () => {
   assert.deepEqual(arrow(handled({}, 960).handle, 'ArrowLeft').sent, [{ width: 976, commit: true }])
   assert.deepEqual(arrow(handled({}, 650).handle, 'ArrowRight').sent, [{ width: 640, commit: true }])
@@ -321,7 +327,31 @@ test('a drag keeps the mode, start and largest width it was pressed with, but no
   move(handle, -500)
   prose.rect.width = 700
   move(handle, 900)
-  assert.deepEqual(widths(), [850, 976, 700].map((width) => ({ width, commit: false })))
+  prose.rect.width = 1100
+  move(handle, 900)
+  assert.deepEqual(widths(), [850, 976, 700, 976].map((width) => ({ width, commit: false })))
+})
+
+test('a move reads only the prose, and leaves the event alone', () => {
+  const { handle } = handled()
+  press(handle, 300)
+  log.length = 0
+  assert.deepEqual(move(handle, 250), [])
+  assert.deepEqual(log, ['read prose', { width: 850, commit: false }])
+})
+
+test('a drag has ended by the time its width is committed', () => {
+  const { handle } = handled()
+  press(handle, 300)
+  const { dispatchEvent } = window
+  const seen = []
+  window.dispatchEvent = (event) => {
+    seen.push([handle.className, move(handle, 100)])
+    return dispatchEvent(event)
+  }
+  fire(handle, 'pointerup', { pointerId: 1 })
+  assert.deepEqual(seen, [['rich-block-width-handle', []]])
+  assert.deepEqual(widths(), [{ width: 800, commit: true }])
 })
 
 test('letting go or losing the pointer commits the last width once', () => {
@@ -383,6 +413,7 @@ test('every top-level sketch, table and code block gets one handle', () => {
   const nested = code()
   list.append(nested)
   const { view } = editor([...blocks, mermaid, list])
+  assert.deepEqual(log.filter(([, name]) => name === 'size').map(([, , block]) => block), blocks)
   view.update()
   runFrame()
   assert.deepEqual(blocks.map((block) => handlesOf(block).length), [1, 1, 1, 1])
@@ -425,6 +456,20 @@ test('content changes share one frame, which adds and drops handles without read
   assert.equal(handle.parent, null)
   window.dispatchEvent(new Event('resize'))
   assert.deepEqual([values(handleOf(kept))[2], values(handle)[2]], ['800', undefined])
+})
+
+test('a pass that fails does not stop the next one', () => {
+  const { view, prose } = editor([])
+  const block = code()
+  prose.append(block)
+  const { createElement } = document
+  document.createElement = () => { throw new Error('refused') }
+  view.update()
+  assert.throws(runFrame, /refused/)
+  document.createElement = createElement
+  view.update()
+  runFrame()
+  assert.equal(handlesOf(block).length, 1)
 })
 
 test('new blocks are handled before gone ones are dropped', () => {
