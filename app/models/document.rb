@@ -1,4 +1,6 @@
 class Document < ApplicationRecord
+  include Rendering, SeedClaims, ProvenanceSummary, Tags
+
   class EditingLockedError < StandardError; end
   class CommentingLockedError < StandardError; end
   class NotOwnerError < StandardError; end
@@ -7,12 +9,6 @@ class Document < ApplicationRecord
   CONTENT_FORMATS = %w[markdown html].freeze
   LINK_ACCESS_LEVELS = %w[edit comment view].freeze
   MAX_CONTENT_BYTES = 2.megabytes
-  MAX_TAGS = 8
-  MAX_TAG_LENGTH = 32
-
-  # A stale seed claim (seeder crashed or never connected before its first
-  # update persisted) is reclaimable after this window.
-  SEED_CLAIM_TIMEOUT = 30.seconds
 
   # Docs that must never be claimed: claiming's only power is delete, and
   # deleting the demo would take it away from everyone.
@@ -114,60 +110,6 @@ class Document < ApplicationRecord
   # blob or unfolded rows in the update log.
   def live_crdt?
     yjs_state.present? || yjs_document_updates.exists?
-  end
-
-  # A write renders its new source more than once (auto-rejecting suggestions,
-  # then the response), so this instance keeps the text of the last source it
-  # rendered and reuses it only for that exact source.
-  def plain_text(content = current_content)
-    key = [ content_format, content ]
-    unless @plain_text && @plain_text_key == key
-      fragment = @parsed_source[1] if @parsed_source && @parsed_source[0] == content
-      fragment ||= DocumentPlainText.readable(format: content_format, content:)
-      @plain_text = DocumentPlainText.text(fragment, format: content_format).freeze
-      @plain_text_key = [ content_format, content.dup ]
-      @parsed_source = nil # reading the text replaced the fragment's sketches
-    end
-    @plain_text
-  end
-
-  # Hands over a source the caller has already parsed
-  # (DocumentPlainText.fragment in this document's format).
-  def use_parsed_source(source, fragment)
-    @parsed_source = [ source, fragment ]
-  end
-
-  # Sanitized HTML of the current content, painted on first load so the editor
-  # frame shows real text before Milkdown finishes binding the hydrated state.
-  # `editable`/`sketch_interactive` describe the editor the viewer is about to
-  # get, so mode-dependent chrome (Mermaid source, sketch caption affordance)
-  # is identical on both sides of the preview → editor swap.
-  def preview_html(editable: false, sketch_interactive: false)
-    DocumentPreviewHtml.call(
-      format: content_format,
-      content: current_content,
-      editable:,
-      sketch_interactive:,
-      render_hints: render_hints || {}
-    )
-  end
-
-  # False when the content is too complex to format; its page is the source.
-  def formattable?(**preview_options)
-    DocumentPreviewHtml.block_count(preview_html(**preview_options))
-    true
-  rescue DocumentHtml::TooComplex
-    false
-  end
-
-  # The title to show before the editor mounts. The editor derives the header
-  # title from the document's first H1; deriving the same thing here means the
-  # header reads correctly on first paint instead of flashing the stored title.
-  def display_title
-    content = current_content
-    return title if content.blank?
-
-    DocumentTitle.in(DocumentPlainText.readable(format: content_format, content:)).presence || title
   end
 
   def claimed? = user_id.present? || owner_token.present?
@@ -378,44 +320,6 @@ class Document < ApplicationRecord
     self
   end
 
-  # Exactly one client seeds an empty document from its source template.
-  # The atomic UPDATE claims it; the affected-row count picks exactly one
-  # winner under concurrency. Shared by both grant paths — the HTTP page
-  # render (documents#show, so a fresh doc seeds from props without waiting
-  # for the WebSocket) and the SyncChannel subscribe handshake (fallback for
-  # stale-claim reclaim when an HTTP-granted seeder never applied).
-  def try_claim_seed
-    return false if live_crdt? || seed_content.blank?
-    # Read-side short-circuit: a fresh claim can't be won, so don't issue
-    # a write per page load of a just-claimed doc. The conditional UPDATE
-    # below remains the single source of truth under concurrency.
-    return false if seed_state == "claimed" && seed_claimed_at&.after?(SEED_CLAIM_TIMEOUT.ago)
-
-    claimed_at = Time.current
-    won = self.class
-      .where(id: id)
-      .where(
-        "seed_state = 'pending' OR (seed_state = 'claimed' AND seed_claimed_at < ?)",
-        SEED_CLAIM_TIMEOUT.ago
-      )
-      .update_all(seed_state: "claimed", seed_claimed_at: claimed_at) == 1
-    # In memory too: this value is the claim's token (see seed_claim_token).
-    if won
-      assign_attributes(seed_state: "claimed", seed_claimed_at: claimed_at)
-      clear_attribute_changes(%w[seed_state seed_claimed_at])
-    end
-    won
-  end
-
-  SEED_CLAIM_TOKEN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\z/
-
-  # Identifies the current seed claim. The claimant returns it with its first
-  # seed write, which marks that write as a seed: the first one stored wins,
-  # whether or not its claim has since been taken over.
-  def seed_claim_token
-    seed_claimed_at&.utc&.iso8601(6)
-  end
-
   def ownership_props(viewer_token, viewer_user: nil)
     {
       claimed: claimed?,
@@ -429,82 +333,14 @@ class Document < ApplicationRecord
     }
   end
 
-  # Markdown source without provenance span or suggestion-mark markup — the
-  # human-readable export. Suggestion tags unwrap keeping content: pending
-  # insertions are in the doc, pending deletions are still in the doc until
-  # accepted (document-as-is view). Paired-capture so semantic <ins>/<del>
-  # without data-suggestion-id are left untouched.
-  def plain_markdown
-    content_markdown.to_s
-      .gsub(/<span data-provenance[^>]*>/, "")
-      .gsub(/<span data-highlighter[^>]*>/, "")
-      .gsub("</span>", "")
-      .gsub(%r{<(ins|del)\s+data-suggestion-id[^>]*>(.*?)</\1>}m, '\2')
-  end
-
-  # Percentage breakdown derived from the latest client-pushed provenance snapshot.
-  # Spans: [{ "kind" => "human"|"ai", "state" => ..., "chars" => N }, ...]
-  def provenance_summary
-    spans = Array(provenance_spans)
-    total = spans.sum { |s| s["chars"].to_i }
-    # Fallback only when no snapshot was ever pushed — a pushed snapshot with
-    # degenerate zero-char spans must not resurrect the seed-based claim.
-    return seed_authorship_summary if spans.empty?
-    return { total: 0, human_pct: 0, ai_pct: 0, unreviewed_pct: 0 } if total.zero?
-
-    human = spans.select { |s| s["kind"] == "human" }.sum { |s| s["chars"].to_i }
-    ai = total - human
-    unreviewed = spans.select { |s| s["kind"] == "ai" && s["state"] == "pending" }.sum { |s| s["chars"].to_i }
-
-    {
-      total: total,
-      human_pct: (human * 100.0 / total).round,
-      ai_pct: (ai * 100.0 / total).round,
-      unreviewed_pct: (unreviewed * 100.0 / total).round
-    }
-  end
-
   private
 
   def sync_legacy_editing_lock
     self.editing_locked = link_access != "edit" if link_access.present?
   end
 
-  def normalize_tags
-    seen = Set.new
-    self.tags = Array(tags).filter_map do |tag|
-      normalized = tag.to_s.squish
-      next if normalized.blank?
-
-      key = normalized.downcase
-      next if seen.include?(key)
-
-      seen << key
-      normalized
-    end
-  end
-
-  def tags_are_bounded
-    errors.add(:tags, "can include at most #{MAX_TAGS} tags") if tags.length > MAX_TAGS
-    return unless tags.any? { |tag| tag.length > MAX_TAG_LENGTH }
-
-    errors.add(:tags, "must be #{MAX_TAG_LENGTH} characters or fewer")
-  end
-
   def content_format_is_immutable
     errors.add(:content_format, "cannot be changed") if will_save_change_to_content_format?
-  end
-
-  # Cold-read fallback: before any editor session pushes a snapshot, an
-  # agent-seeded doc is 100% unreviewed AI prose — report that instead of
-  # zeros. The total uses rendered plain text for either source format; the
-  # first real snapshot replaces it. Human and legacy seeds keep returning
-  # zeros (no behavior change).
-  def seed_authorship_summary
-    zeros = { total: 0, human_pct: 0, ai_pct: 0, unreviewed_pct: 0 }
-    return zeros unless seed_author_kind == "agent" && seed_content.present?
-
-    { total: plain_text.length, human_pct: 0, ai_pct: 100, unreviewed_pct: 100 }
   end
 
   def ensure_slug
