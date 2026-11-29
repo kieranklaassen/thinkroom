@@ -306,7 +306,13 @@ test('a second jump gets its whole moment', () => {
   const [one, two] = [finding(1, text, 'leverage'), finding(2, text, 'this')]
   const { jumpToFinding } = open([text], [one, two]).show()
   jumpToFinding(one)
-  mock.timers.tick(890)
+  let moment = 0
+  for (; highlight('cw-hot').length > 0; moment += 10) {
+    assert.ok(moment < 10_000, 'the moment never ends')
+    mock.timers.tick(10)
+  }
+  jumpToFinding(one)
+  mock.timers.tick(moment - 10)
   jumpToFinding(two)
   mock.timers.tick(20)
   assert.deepEqual(highlight('cw-hot'), ['this'])
