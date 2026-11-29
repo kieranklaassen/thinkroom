@@ -118,6 +118,7 @@ function open({ schema = fullSchema } = {}) {
     highlighted: () => editor.rows().filter((row) => row.attributes['aria-selected'] === 'true').map(editor.labelOf),
     pick(label) {
       editor.type('/')
+      assert.equal(editor.shown(), true, label)
       let prevented = false
       editor.row(label).listeners.pointerdown({ preventDefault: () => { prevented = true } })
       editor.settle()

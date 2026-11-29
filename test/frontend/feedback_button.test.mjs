@@ -159,6 +159,17 @@ test('a run that could not start keeps the recording', async () => {
   assert.deepEqual([page.message(), page.status().role, page.buttons()], ['No agent available.', 'alert', KEEPS])
 })
 
+test('a retried run is followed again, even under the same number', async () => {
+  const page = open()
+  page.record(recording())
+  await page.answer(201, { id: 7, status: 'failed', error: 'No agent available.' })
+  await page.answer(200, { id: 7, status: 'failed', error: 'No agent available.' })
+  const before = sent().length
+  page.press(KEEPS[0])
+  await page.answer(201, { id: 7, status: 'running' })
+  assert.deepEqual(sent().slice(before), ['POST /feedback_runs', 'GET /feedback_runs/7'])
+})
+
 test('without automation nothing is sent and the recorder is told to download', () => {
   stored.set(KEY, '7')
   const page = open({ automationEnabled: false })

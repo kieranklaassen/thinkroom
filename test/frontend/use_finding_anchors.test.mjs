@@ -120,7 +120,7 @@ function open(paragraphs, findings) {
     /** The paragraphs with cards: their text, and the findings on each. */
     cards: () => page.show().paragraphs.map(({ pos, findings: list }) => [view.state.doc.nodeAt(pos).textContent, list.map(({ id }) => id)]),
     changed: () => [...page.show().changedIds],
-    /** Where a finding points: the words, and the paragraph they are in. */
+    /** The words a finding points at. */
     pointsAt(target) {
       page.show().hoverFinding(target)
       return highlight('cw-hot')[0] ?? null
@@ -202,6 +202,13 @@ test('a finding on the whole text has no place and is never called changed', () 
   const whole = finding(1, '', '', { scope: 'text', paragraph_text: null, quote: null, quote_offset: null, paragraph_index: null })
   const page = open(['Any'], [whole])
   assert.deepEqual([page.changed(), page.cards(), [...page.show().anchoredIds]], [[], [], []])
+})
+
+test('findings replaced by as many others are anchored under their own ids', () => {
+  const page = open(['We use this'], [finding(1, 'We use this', 'use')])
+  assert.deepEqual([...page.show().anchoredIds], [1])
+  page.findings = [finding(2, 'We use this', 'use')]
+  assert.deepEqual([[...page.show().anchoredIds], page.changed()], [[2], []])
 })
 
 test('nothing is called changed before the editor is there or outside the mode', () => {

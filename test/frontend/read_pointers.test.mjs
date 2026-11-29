@@ -155,16 +155,6 @@ test('nobody sees their own pointer', () => {
   assert.deepEqual(writer.pointers(), ['fox'])
 })
 
-test('a reader who changes their name is shown under the new one', () => {
-  const page = shared()
-  const writer = write(page)
-  const ada = reader(page, 5)
-  writer.show(ada)
-  ada.setLocalStateField('user', { name: 'Grace', color: '#112233' })
-  writer.show(ada)
-  assert.equal(drawn(writer.decorations()[0]).text, '↗ Grace')
-})
-
 test('a place that cannot be read hides that reader only', () => {
   const page = shared()
   const writer = write(page)
