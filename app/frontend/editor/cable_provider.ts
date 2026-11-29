@@ -410,9 +410,9 @@ export class CableProvider {
       this.refuseOtherGeneration(data)
       return
     }
-    if (!this.checkOwnSeedClaim(data)) return
+    if (!this.settleOrDiscardOwnSeed(data)) return
     if (this.localSeed) {
-      this.resumeLocalSeed(data)
+      this.resumeOrDiscardLocalSeed(data)
       return
     }
     // A late answer to a seed-request, not a new subscription: the
@@ -454,7 +454,7 @@ export class CableProvider {
 
   /** Settles or discards this client's unsettled seed by what the server
    *  holds. False when the seed was discarded and the handshake is over. */
-  private checkOwnSeedClaim(data: SyncMessage): boolean {
+  private settleOrDiscardOwnSeed(data: SyncMessage): boolean {
     if (this.seedClaim === null || !data.sv) return true
     const stateVector = Y.decodeStateVector(fromBase64(data.sv))
     if (stateVector.size === 0) return true
@@ -466,7 +466,7 @@ export class CableProvider {
     return true
   }
 
-  private resumeLocalSeed(data: SyncMessage): void {
+  private resumeOrDiscardLocalSeed(data: SyncMessage): void {
     const hasContent = Boolean(data.update) && !isEmptyUpdate(fromBase64(data.update!))
     if ((data.seed || data.seed_pending) && !hasContent) this.completeSync()
     else this.discardLocalSeed()
