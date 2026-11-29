@@ -268,8 +268,14 @@ test('a status check that fails says so, tries again, and takes it back', async 
   await page.answer(502, {})
   assert.deepEqual([page.message(), stored.get(KEY)], ['Could not refresh automation status.', '7'])
   mock.timers.runAll()
+  await page.answer(200, { id: 7, status: 'running' })
+  assert.deepEqual([page.message(), page.status().role], ['Cursor is building your pull request…', 'status'])
+  mock.timers.runAll()
+  await page.answer(200, { id: 7, status: 'running', error: 'Busy.' })
+  assert.deepEqual([page.message(), page.status().role], ['Busy.', 'alert'])
+  mock.timers.runAll()
   await page.answer(200, { id: 7, status: 'finished' })
-  assert.deepEqual([page.message(), page.status().role, sent().length], ['Cursor finished.', 'status', 3])
+  assert.deepEqual([page.message(), page.status().role, sent().length], ['Cursor finished.', 'status', 5])
 })
 
 test('leaving stops the status checks', async () => {

@@ -14,7 +14,7 @@ const STUBS = {
     export const useState = (initial) => {
       const slot = r.cursor++
       if (!(slot in r.slots)) r.slots[slot] = initial
-      return [r.slots[slot], (value) => { r.slots[slot] = value }]
+      return [r.slots[slot], (value) => { r.slots[slot] = typeof value === 'function' ? value(r.slots[slot]) : value }]
     }
   `),
   'react/jsx-runtime': stub('export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment"'),
@@ -91,7 +91,8 @@ test('only a finding whose words still stand can be jumped to', () => {
   assert.deepEqual([1, 2, 3, 4].map((id) => panel.main(id).disabled), [false, true, true, true])
   panel.main(1).onClick()
   panel.finding(1).props.onMouseEnter()
-  assert.deepEqual(panel.calls, [['onJumpTo', finding(1)], ['onHover', finding(1)]])
+  panel.finding(1).props.onMouseLeave()
+  assert.deepEqual(panel.calls, [['onJumpTo', finding(1)], ['onHover', finding(1)], ['onHover', null]])
   assert.match(textOf(panel.finding(1)), /quote 1.*80%/)
   assert.match(textOf(panel.finding(2)), /Text changed/)
   assert.equal(panel.finding(2).props.onMouseEnter, undefined)

@@ -265,6 +265,10 @@ test('the arrows go round the choices, and Enter takes the highlighted one', () 
   editor.press('ArrowDown')
   editor.press('ArrowDown')
   assert.deepEqual(editor.highlighted(), [all[1]])
+  while (editor.highlighted()[0] !== 'Heading 1') {
+    editor.press('ArrowDown')
+    assert.notDeepEqual(editor.highlighted(), [all[0]])
+  }
   editor.press('Enter')
   assert.deepEqual(editor.blocks(), around({ type: 'heading', attrs: { level: 1 } }))
 })
