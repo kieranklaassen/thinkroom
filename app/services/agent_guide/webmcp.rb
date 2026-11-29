@@ -1,6 +1,4 @@
 class AgentGuide
-  # The WebMCP browser tools a page registers, built from the same endpoints the
-  # HTTP guide publishes.
   module Webmcp
     # Endpoints that deliberately have no WebMCP browser tool. The parity test
     # (test/services/agent_guide_webmcp_test.rb) fails when a new endpoint is

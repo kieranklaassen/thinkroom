@@ -1,6 +1,4 @@
 class AgentGuide
-  # The prose rules of participation, shared by the JSON state and the WebMCP
-  # document guide.
   module Notes
     class << self
       def build(document, revision_workflow: nil)

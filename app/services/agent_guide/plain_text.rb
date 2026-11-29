@@ -1,5 +1,4 @@
 class AgentGuide
-  # The guide as plain text, for agents that fetch a share URL directly.
   module PlainText
     class << self
       # The plain-text variant. Direct text responses include canonical content

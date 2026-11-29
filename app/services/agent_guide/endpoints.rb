@@ -1,6 +1,4 @@
 class AgentGuide
-  # The HTTP API as agents see it: every endpoint's method, url, headers, body,
-  # rate limits, and purpose.
   module Endpoints
     class << self
       def build(document, base_url)

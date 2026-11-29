@@ -1,5 +1,4 @@
 class AgentGuide
-  # The read-comment, propose, resolve loop for revising a document in place.
   module RevisionWorkflow
     class << self
       def build(document, base_url)

@@ -1,7 +1,5 @@
 require "test_helper"
 
-# Pins the order agents read the guide in; what each part says is covered by the
-# integration tests and agent_guide_webmcp_test.rb.
 class AgentGuideTest < ActiveSupport::TestCase
   BASE_URL = "https://thinkroom.test"
 
@@ -28,7 +26,7 @@ class AgentGuideTest < ActiveSupport::TestCase
                  AgentGuide.endpoints(@markdown, BASE_URL).keys
   end
 
-  test "every write endpoint publishes its burst and daily rate limits" do
+  test "contribution and creation endpoints publish their burst and daily rate limits" do
     endpoints = AgentGuide.endpoints(@markdown, BASE_URL)
     limits = ->(burst, daily) do
       { by: "source_ip", response_status: 429,

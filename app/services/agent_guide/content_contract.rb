@@ -1,6 +1,4 @@
 class AgentGuide
-  # What source a document accepts: normalization, sketches, and, for HTML, the
-  # allowed elements, CSS, and images.
   module ContentContract
     class << self
       def build(format, base_url)
