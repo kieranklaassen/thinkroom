@@ -399,8 +399,8 @@ test('of two checks started from one render, only the newer answer counts', () =
   assert.notEqual(older, newer)
 
   answerCheck([COMMENT], older)
-  assert.equal(page.render().checkingComment, true)
-  assertDraftKept()
+  const pending = page.render()
+  assert.deepEqual([pending.failedComment.body, pending.failedComment.checkedMissing, pending.checkingComment], ['My draft', false, true])
 
   answerCheck([COMMENT, SAVED], newer)
   // Nor does an older answer that comes last bring the draft back.
