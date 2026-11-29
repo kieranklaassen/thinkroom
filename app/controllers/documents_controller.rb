@@ -352,6 +352,7 @@ class DocumentsController < InertiaController
   MAX_SYNC_UPDATE_B64_BYTES = YjsPersistence::MAX_UPDATE_B64_BYTES
   MAX_SNAPSHOT_SPANS = 2_000
   MAX_SNAPSHOT_SPAN_TEXT = 280
+  SNAPSHOT_SPAN_KEYS = %w[kind author state chars text].freeze
   PROVENANCE_KINDS = %w[human ai].freeze
   PROVENANCE_STATES = %w[verbatim pending reviewed endorsed].freeze
 
@@ -491,7 +492,8 @@ class DocumentsController < InertiaController
     Array(raw_spans).first(MAX_SNAPSHOT_SPANS).filter_map do |span|
       next unless span.respond_to?(:permit)
 
-      values = span.permit(:kind, :author, :state, :chars, :text).to_h
+      values = plain_snapshot_span_values(span) ||
+               span.permit(:kind, :author, :state, :chars, :text).to_h
       kind = values["kind"].to_s
       state = values["state"].to_s
       chars = Integer(values["chars"], exception: false)
@@ -506,6 +508,22 @@ class DocumentsController < InertiaController
         "chars" => chars,
         "text" => values["text"].to_s.first(MAX_SNAPSHOT_SPAN_TEXT)
       }
+    end
+  end
+
+  # `permit` copies a span twice. When every key is a permitted one and every
+  # value a plain scalar, that copy equals the original, so its values are read
+  # directly. Returns nil for any other span, which is left to `permit`.
+  def plain_snapshot_span_values(span)
+    return unless span.instance_of?(ActionController::Parameters)
+
+    span.keys.each_with_object({}) do |key, values|
+      return unless SNAPSHOT_SPAN_KEYS.include?(key)
+
+      case value = span[key]
+      when String, Numeric, true, false, nil then values[key] = value
+      else return
+      end
     end
   end
 
