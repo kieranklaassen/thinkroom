@@ -107,13 +107,6 @@
   background: var(--sug-ins-line);
 }
 
-/* Container modifiers — structural discriminators for the tracked-edit
- * stacks; no extra styles beyond the base classes today. */
-.margin-suggestions--inline,
-.sheet-suggestions--inline {
-  /* intentionally empty */
-}
-
 /* Tracked-edit cards speak the insertion (green) family end-to-end —
  * the purple/lavender family stays reserved for AI text under review. */
 .margin-card--inline .margin-new,
