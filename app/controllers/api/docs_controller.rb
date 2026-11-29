@@ -32,19 +32,19 @@ module Api
       end
       return if reject_oversized_content(content)
 
-      source, normalized, warning, parsed = normalized_source_and_signal(format, content, fallback: Document::DEFAULT_SEED)
+      source = SubmittedSource.normalize(format, content, fallback: Document::DEFAULT_SEED)
       kind, name = agent_seed_attribution(content)
       doc = Document.create!(
         title: params[:title].presence || "Untitled",
         content_format: format,
-        seed_content: source,
+        seed_content: source.content,
         seed_author_kind: kind,
         seed_author_name: name,
         user: current_api_user,
         owner_name: current_api_user&.name
       )
-      doc.use_parsed_source(source, parsed) if parsed
-      DocumentAsset.claim_from_html!(document: doc, source:) if doc.html?
+      doc.use_parsed_source(source.content, source.parsed) if source.parsed
+      DocumentAsset.claim_from_html!(document: doc, source: source.content) if doc.html?
 
       if current_agent
         Activity.log!(
@@ -53,7 +53,7 @@ module Api
         )
       end
 
-      render json: agent_document_response(doc, normalized:, warning:), status: :created
+      render json: agent_document_response(doc, normalized: source.normalized, warning: source.warning), status: :created
     end
 
     # GET /api/docs/:slug — the document's full live state.
@@ -89,13 +89,7 @@ module Api
       live_owner_replacement = !document.seed_stage? && owner_via_cli_token?
       return render_update_conflict unless live_owner_replacement || (document.seed_stage? && updatable_in_place?)
 
-      requested_format = request.request_parameters["format"].presence
-      if requested_format && requested_format != document.content_format
-        return render json: {
-          error: "content_format is immutable; this document is #{document.content_format}.",
-          content_format: document.content_format
-        }, status: :unprocessable_entity
-      end
+      return if reject_format_change
 
       content = params[:content].presence
       if targeted_replace?
@@ -109,26 +103,24 @@ module Api
       end
       return if reject_oversized_content(content)
 
-      normalized = false
-      warning = nil
       source = nil
       content_reset = false
       if content.present?
-        source, normalized, warning, parsed = normalized_source_and_signal(document.content_format, content)
-        document.use_parsed_source(source, parsed) if parsed
+        source = SubmittedSource.normalize(document.content_format, content)
+        document.use_parsed_source(source.content, source.parsed) if source.parsed
         # Only (re)attribute when an agent identifies itself; an anonymous
         # update preserves the original seed authorship rather than erasing it.
         kind, name = agent_seed_attribution(content)
         if live_owner_replacement
           document.replace_content!(
-            source:,
+            source: source.content,
             title: new_title,
             seed_author_kind: kind,
             seed_author_name: name
           )
           content_reset = true
         else
-          document.seed_content = source
+          document.seed_content = source.content
           if kind
             document.seed_author_kind = kind
             document.seed_author_name = name
@@ -141,7 +133,7 @@ module Api
       end
       # Claim assets only after the content that references them is persisted,
       # so a failed save never binds assets to content that was never stored.
-      DocumentAsset.claim_from_html!(document:, source:) if source && document.html?
+      DocumentAsset.claim_from_html!(document:, source: source.content) if source && document.html?
 
       if current_agent
         Activity.log!(
@@ -152,7 +144,7 @@ module Api
       DocumentMetaChannel.broadcast_event(document, :content_reset) if content_reset
 
       render json: agent_document_response(
-        document, normalized:, warning:,
+        document, normalized: source&.normalized || false, warning: source&.warning,
         auto_rejected_suggestions: (document.auto_rejected_suggestions if content_reset)
       ), status: :ok
     end
@@ -238,46 +230,52 @@ module Api
       true
     end
 
+    # The format is chosen on create. Renders and returns true when an update
+    # asks for a different one.
+    def reject_format_change
+      requested_format = request.request_parameters["format"].presence
+      return false unless requested_format && requested_format != document.content_format
+
+      render json: {
+        error: "content_format is immutable; this document is #{document.content_format}.",
+        content_format: document.content_format
+      }, status: :unprocessable_entity
+      true
+    end
+
     # Computes the full replacement source for a replaces/with update, or
     # renders a 422 and returns nil when the target does not match exactly
-    # once (or the swap would empty the document). Matching is verbatim
-    # against the canonical source — the same text `show`/GET return in
-    # `content` — never against rendered plain_text, which cannot be mapped
-    # back to source positions server-side. String#index (not a Regexp) keeps
-    # metacharacters in the target literal, and probing from first + 1 makes
-    # an overlapping self-similar target read as ambiguous while stopping at
-    # the second hit instead of counting every match in a large document.
+    # once (or the swap would empty the document).
     def targeted_replacement_source
-      replaces = params[:replaces]
-      source = document.current_content.to_s
-      first = source.index(replaces)
-      if first.nil?
+      replacement = TargetedReplacement.in(
+        document.current_content.to_s, replaces: params[:replaces], with: params[:with]
+      )
+      return replacement.source unless replacement.error
+
+      render json: targeted_replacement_error(replacement.error), status: :unprocessable_entity
+      nil
+    end
+
+    def targeted_replacement_error(reason)
+      case reason
+      when :missing
         read_state = api_doc_url(document.slug)
-        render json: {
+        {
           error: "The replaces text was not found in the document's canonical source.",
           next_action: "GET #{read_state} and quote the target verbatim from its content field " \
                        "(the canonical source, including any markup) — a plain_text quote may not match the source.",
           read_state: read_state
-        }, status: :unprocessable_entity
-        return nil
-      end
-      if source.index(replaces, first + 1)
-        render json: {
+        }
+      when :ambiguous
+        {
           error: "The replaces text appears more than once in the document. " \
                  "Include more surrounding text so it matches exactly once."
-        }, status: :unprocessable_entity
-        return nil
-      end
-
-      # Block form so backreference sequences (\1, \&) in `with` stay literal.
-      replaced = source.sub(replaces) { params[:with] }
-      if replaced.blank?
-        render json: {
+        }
+      when :emptying
+        {
           error: "This replacement would leave the document empty. Send full content to rewrite the document instead."
-        }, status: :unprocessable_entity
-        return nil
+        }
       end
-      replaced
     end
 
     # A well-formed request that conflicts with the document's current state.
@@ -306,31 +304,6 @@ module Api
       render json: { error: "content is too long.", max_bytes: Document::MAX_CONTENT_BYTES },
              status: :content_too_large
       true
-    end
-
-    # Normalize agent-supplied source for a format and compute the
-    # create/update normalization signal (normalized + warning) in one place,
-    # so both actions report it identically. HTML is sanitized to the editable
-    # schema; Markdown isn't server-normalized, but an excalidraw fence that
-    # fails ThinkroomSketch.parse is silently kept as a dead code block — audit
-    # the stored source so the response can report it instead of looking
-    # byte-for-byte identical to a recognized sketch. `fallback` seeds the
-    # source when no content was supplied (create's DEFAULT_SEED); callers with
-    # guaranteed content omit it. The last value is the parsed Markdown, for
-    # the response's plain_text to read without parsing again.
-    def normalized_source_and_signal(format, content, fallback: nil)
-      normalization = format == "html" ? HtmlDocumentSanitizer.external(content) : nil
-      source = normalization&.content || content || fallback
-      parsed = DocumentPlainText.fragment(format:, content: source) unless format == "html"
-      sketch_audit = parsed && MarkdownSketchAudit.in(parsed)
-      normalized = normalization&.changed? || sketch_audit&.unrecognized? || false
-      warning =
-        if normalization&.changed?
-          "Unsupported HTML was removed or normalized."
-        else
-          sketch_audit&.warning_message
-        end
-      [ source, normalized, warning, parsed ]
     end
 
     # Authorship is recorded only for agent-supplied source: the seeding client
