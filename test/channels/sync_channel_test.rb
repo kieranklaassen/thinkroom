@@ -47,6 +47,14 @@ class SyncChannelTest < ActionCable::Channel::TestCase
     end
   end
 
+  # Whole payloads: assert_notification would let extra keys through.
+  def assert_frames_dropped(doc, payloads, frame)
+    dropped = capture_notifications("frame_dropped.yjs") do
+      assert_no_broadcasts(SyncChannel.broadcasting_for(doc)) { perform :receive, frame }
+    end
+    assert_equal payloads, dropped.map(&:payload)
+  end
+
   test "subscribing transmits the sync handshake" do
     doc = Document.create!(title: "Live")
 
@@ -865,6 +873,74 @@ class SyncChannelTest < ActionCable::Channel::TestCase
     end
 
     assert_not doc.reload.yjs_document_updates.exists?
+  end
+
+  test "dropped update frames report exactly the document and the outcome" do
+    doc = Document.create!(title: "DroppedUpdates")
+    subscribe slug: doc.slug
+    sent_before = transmissions.length
+
+    %w[update sync-reply].each do |type|
+      {
+        "!" * (YjsPersistence::MAX_UPDATE_B64_BYTES + 1) => "dropped_oversized",
+        "not!!base64!!" => "dropped_malformed",
+        Base64.strict_encode64("x" * (YjsPersistence::MAX_UPDATE_BYTES + 1)) => "dropped_oversized"
+      }.each do |update, outcome|
+        assert_frames_dropped(doc, [ { document_id: doc.id, outcome: } ],
+          "type" => type, "update" => update, "cid" => "x", "seq" => 1, "generation" => doc.content_generation)
+      end
+    end
+
+    assert_not doc.reload.yjs_document_updates.exists?
+    assert_equal sent_before, transmissions.length, "a dropped frame gets no answer"
+  end
+
+  test "dropped awareness frames report the outcome and the size that was refused" do
+    doc = Document.create!(title: "DroppedAwareness")
+    subscribe slug: doc.slug, cid: "peer"
+
+    encoded_limit = YjsAwarenessCache::MAX_AWARENESS_B64_BYTES
+    decoded_limit = SyncChannel::MAX_AWARENESS_BYTES
+    {
+      "!" * (encoded_limit + 1) => { outcome: "dropped_oversized_awareness", update_bytes: encoded_limit + 1 },
+      "!" * encoded_limit => { outcome: "dropped_malformed" },
+      Base64.strict_encode64("x" * (decoded_limit + 1)) =>
+        { outcome: "dropped_oversized_awareness", update_bytes: decoded_limit + 1 }
+    }.each do |update, dropped|
+      assert_frames_dropped(doc, [ { document_id: doc.id, **dropped } ],
+        "type" => "awareness", "update" => update, "cid" => "peer")
+    end
+
+    assert_empty YjsAwarenessCache.peers_for(doc.id)
+  end
+
+  test "blank frames are ignored without a frame_dropped event" do
+    doc = Document.create!(title: "BlankFrames")
+    subscribe slug: doc.slug, cid: "peer"
+
+    %w[update sync-reply awareness].product([ nil, "", " " ]).each do |type, update|
+      assert_frames_dropped(doc, [],
+        "type" => type, "update" => update, "cid" => "peer", "generation" => doc.content_generation)
+    end
+
+    assert_not doc.reload.yjs_document_updates.exists?
+    assert_empty YjsAwarenessCache.peers_for(doc.id)
+  end
+
+  test "update frames at the size limits reach the merge" do
+    doc = Document.create!(title: "UpdateAtLimit")
+    subscribe slug: doc.slug
+    at_limit = "\xff".b * YjsPersistence::MAX_UPDATE_BYTES
+
+    # Not a Yjs update, so the merge itself answers that it is invalid.
+    assert_frames_dropped(doc, [],
+      "type" => "update", "update" => Base64.strict_encode64(at_limit), "cid" => "x", "seq" => 1,
+      "generation" => doc.content_generation)
+    assert_equal({ "type" => "nack", "seq" => 1, "reason" => "invalid" }, transmissions.last)
+
+    assert_frames_dropped(doc, [ { document_id: doc.id, outcome: "dropped_malformed" } ],
+      "type" => "update", "update" => "!" * YjsPersistence::MAX_UPDATE_B64_BYTES, "cid" => "x",
+      "generation" => doc.content_generation)
   end
 
   test "valid update frame decodes base64 once at the channel boundary" do
