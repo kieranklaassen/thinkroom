@@ -515,6 +515,23 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     assert_equal [ nil, nil ], size.(path.sub(blob.signed_id, other_purpose), "other purpose")
   end
 
+  test "keeps an ordinary figure and collapses the whitespace between its blocks" do
+    figure = "<figure>\n <p>a</p>\n <figcaption>b</figcaption>\n</figure>"
+
+    %w[html markdown].each do |format|
+      assert_equal "<figure><p>a</p><figcaption>b</figcaption></figure>",
+                   DocumentPreviewHtml.call(format:, content: figure).strip
+    end
+  end
+
+  test "keeps sketch JSON in an HTML code block as code" do
+    payload = sketch_fence.lines[1].chomp
+    content = "<pre><code>#{CGI.escapeHTML(payload)}</code></pre>"
+
+    refute_includes DocumentPreviewHtml.call(format: "html", content:), "thinkroom-sketch"
+    assert_includes DocumentPreviewHtml.call(format: "markdown", content:), "thinkroom-sketch"
+  end
+
   test "counts each editable Mermaid pair once and a blank preview as nothing" do
     pair = "```mermaid\ngraph TD\n```"
     html = DocumentPreviewHtml.call(format: "markdown", content: "#{pair}\n\n#{pair}", editable: true)
