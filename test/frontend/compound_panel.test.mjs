@@ -6,18 +6,20 @@ import test, { beforeEach } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
-// A one-component runtime: calling the component again is its next render.
-const runtime = (globalThis.compoundPanel = { slots: [], cursor: 0 })
+// A small runtime: each mounted component keeps its state by its place in the
+// tree, and rendering the tree again without it unmounts it.
+const runtime = (globalThis.compoundPanel = { mounted: new Map(), slots: [], cursor: 0 })
 const stub = (source) => `data:text/javascript,${encodeURIComponent(`const r = globalThis.compoundPanel\n${source}`)}`
 const STUBS = {
   react: stub(`
     export const useState = (initial) => {
+      const slots = r.slots
       const slot = r.cursor++
-      if (!(slot in r.slots)) r.slots[slot] = initial
-      return [r.slots[slot], (value) => { r.slots[slot] = typeof value === 'function' ? value(r.slots[slot]) : value }]
+      if (!(slot in slots)) slots[slot] = initial
+      return [slots[slot], (value) => { slots[slot] = typeof value === 'function' ? value(slots[slot]) : value }]
     }
   `),
-  'react/jsx-runtime': stub('export const jsx = (type, props) => ({ type, props }); export const jsxs = jsx; export const Fragment = "fragment"'),
+  'react/jsx-runtime': stub('export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "fragment"'),
 }
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -38,7 +40,23 @@ registerHooks({
 })
 const { CompoundPanel } = await import('../../app/frontend/components/compound_panel.tsx')
 
-beforeEach(() => { runtime.slots = [] })
+beforeEach(() => { runtime.mounted = new Map() })
+
+function renderTree(root) {
+  const before = runtime.mounted
+  runtime.mounted = new Map()
+  const expand = (node, place) => {
+    if (Array.isArray(node)) return node.map((child, index) => expand(child, `${place}/${child?.key ?? index}`))
+    if (!node?.props) return node
+    if (typeof node.type !== 'function') return { ...node, props: { ...node.props, children: expand(node.props.children, `${place}<${node.type}>`) } }
+    const id = `${place}<${node.type.name}>`
+    runtime.slots = before.get(id) ?? []
+    runtime.cursor = 0
+    runtime.mounted.set(id, runtime.slots)
+    return expand(node.type(node.props), id)
+  }
+  return expand(root, '')
+}
 
 const lens = (key, rest = {}) => ({ key, name: key, blurb: `About ${key}`, color: 1, enabled: true, origin: 'curated', questions: [], ...rest })
 const finding = (id, rest = {}) => ({
@@ -64,8 +82,7 @@ function open(props = {}) {
       ...props,
     },
     render() {
-      runtime.cursor = 0
-      return CompoundPanel(panel.props)
+      return renderTree({ type: CompoundPanel, props: panel.props })
     },
     find: (className, within = panel.render()) => all(within).find((node) => named(node, className))?.props,
     finding: (id) => all(panel.render()).find((node) => named(node, 'compound-finding') && textOf(node).includes(`note ${id}`)),
@@ -203,4 +220,103 @@ test('while packs are changing nothing else can change them', () => {
   assert.deepEqual(all(panel.render()).filter(({ props }) => props.role === 'switch').map(({ props }) => props.disabled), [true, true])
   assert.ok(panel.find('compound-pack-remove').disabled)
   assert.ok(panel.find('compound-add-pack-toggle').disabled)
+})
+
+test('a notice without an error is shown as a status, and can be dismissed', () => {
+  const panel = open({ notice: 'Queued.' })
+  const shown = all(panel.render()).filter((node) => named(node, 'compound-notice'))
+  assert.deepEqual(shown.map((node) => [node.props.role, node.props.className, textOf(node)]), [['status', 'compound-notice', 'Queued.×']])
+  panel.find('compound-notice-dismiss').onClick()
+  assert.deepEqual(panel.calls, [['onDismissError']])
+})
+
+test('a pack error is shown by the add form, and is dismissed on its own', () => {
+  const panel = open({ packError: 'No such repository.' })
+  const shown = all({ props: panel.find('compound-packs-footer') }).filter((node) => named(node, 'compound-notice'))
+  assert.deepEqual(shown.map((node) => [node.props.role, textOf(node)]), [['alert', 'No such repository.×']])
+  panel.find('compound-notice-dismiss').onClick()
+  assert.deepEqual(panel.calls, [['onDismissPackError']])
+})
+
+test('only one reviewer is open at a time, and stays open while its pass and pack change', () => {
+  const panel = open({ pass: pass({ findings: [finding(1), finding(2, { reviewer_key: 'Cut' })] }) })
+  const expanded = () => all(panel.render()).filter((node) => named(node, 'compound-reviewer-main')).map(({ props }) => props['aria-expanded'])
+  panel.expand('Hook')
+  panel.expand('Cut')
+  assert.deepEqual(expanded(), [false, true])
+  panel.props.pass = null
+  assert.deepEqual(expanded(), [false, true])
+  const { packs } = panel.props
+  panel.props.packs = []
+  panel.render()
+  panel.props.packs = packs
+  assert.deepEqual(expanded(), [false, true])
+  panel.expand('Cut')
+  assert.deepEqual(expanded(), [false, false])
+})
+
+test('a pack is added by its typed locator, and the form stays open and empty for another', () => {
+  const panel = open()
+  panel.find('compound-add-pack-toggle').onClick()
+  const submit = () => panel.find('compound-add-pack-submit').disabled
+  assert.equal(submit(), true)
+  panel.find('compound-add-pack-input').onChange({ target: { value: ' ' } })
+  assert.equal(submit(), true)
+  panel.find('compound-add-pack-input').onChange({ target: { value: 'owner/repo' } })
+  assert.equal(submit(), false)
+  panel.props.packError = 'Try again.'
+  panel.props.packs = []
+  assert.equal(panel.find('compound-add-pack-input').value, 'owner/repo')
+  let prevented = false
+  panel.find('compound-add-pack').onSubmit({ preventDefault: () => { prevented = true } })
+  assert.ok(prevented)
+  assert.deepEqual(panel.calls, [['onAddPack', 'owner/repo']])
+  panel.props.packBusy = true
+  assert.deepEqual([panel.find('compound-add-pack-input').value, panel.find('compound-add-pack-input').disabled], ['', true])
+  assert.equal(textOf(panel.find('compound-add-pack-submit')), 'Adding…')
+})
+
+test('Escape closes the add form and forgets what was typed', () => {
+  const panel = open()
+  panel.find('compound-add-pack-toggle').onClick()
+  panel.find('compound-add-pack-input').onChange({ target: { value: 'owner/repo' } })
+  panel.find('compound-add-pack-input').onKeyDown({ key: 'a' })
+  assert.equal(panel.find('compound-add-pack-input').value, 'owner/repo')
+  panel.find('compound-add-pack-input').onKeyDown({ key: 'Escape' })
+  assert.equal(panel.find('compound-add-pack'), undefined)
+  panel.find('compound-add-pack-toggle').onClick()
+  assert.equal(panel.find('compound-add-pack-input').value, '')
+})
+
+test('a finding says whether it can be jumped to, or else why not', () => {
+  const panel = open({
+    pass: pass({ findings: [finding(1), finding(2), finding(3)] }), anchoredIds: new Set([1, 2]), changedIds: new Set([2]),
+  })
+  panel.expand('Hook')
+  assert.deepEqual([1, 2, 3].map((id) => panel.main(id).title), ['Show in document', 'Text changed since the run', 'note 3'])
+})
+
+test('a finding neither it nor its question explains is named by the question', () => {
+  const panel = open({ pass: pass({ findings: [finding(1, { note: null })] }) })
+  panel.expand('Hook')
+  assert.equal(textOf(panel.find('compound-finding-note')), 'weak')
+})
+
+test('the run button says what it will do', () => {
+  const label = (props) => textOf(open(props).find('compound-run'))
+  assert.equal(label({ pass: null }), 'Run all')
+  assert.equal(label({}), 'Run again')
+  assert.equal(label({ requesting: true }), 'Starting…')
+})
+
+test('a reviewer shows its run only until it finished, and counts findings only while on', () => {
+  const panel = open({
+    lenses: [lens('Hook'), lens('Cut', { enabled: false })],
+    pass: pass({
+      reviewer_runs: { Hook: { status: 'running' }, Cut: { status: 'finished' } },
+      findings: [finding(1), finding(2, { reviewer_key: 'Cut' })],
+    }),
+  })
+  const states = all(panel.render()).filter((node) => named(node, 'compound-reviewer-state')).map(textOf)
+  assert.deepEqual(states, ['Reviewing…1', ''])
 })
