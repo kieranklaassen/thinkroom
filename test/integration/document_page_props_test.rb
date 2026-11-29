@@ -28,6 +28,13 @@ class DocumentPagePropsTest < ActionDispatch::IntegrationTest
                  page["document"].values_at("seed_content", "seed_granted", "seed_author_kind", "seed_author_name", "display_title", "render_hints")
   end
 
+  test "a document page sends the render hints stored with the document" do
+    hints = { "mermaid" => { "1a2b3c" => 421, "9z8y7x" => 240 } }
+    document = Document.create!(title: "Measured", render_hints: hints)
+
+    assert_equal hints, props(document_page_path(document.slug)).dig("document", "render_hints")
+  end
+
   { 4 => "evening", 5 => "morning", 11 => "morning", 12 => "afternoon", 17 => "afternoon", 18 => "evening" }.each do |hour, part|
     test "the home page greets hour #{hour} as #{part}" do
       cookies[:pruf_tz] = "UTC"
