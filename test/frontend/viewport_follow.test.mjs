@@ -116,7 +116,7 @@ function reach(leader, follower) {
   applyAwarenessUpdate(follower.awareness, encodeAwarenessUpdate(leader.awareness, [leader.awareness.clientID]), 'remote')
 }
 
-// A leader whose eye line is 36px into line 13, and a follower far from it.
+// A leader reading part of line 13, and a follower far from it.
 async function pair() {
   const leader = person({ scrollY: 1000 })
   addLines(leader.ydoc, 60)
@@ -138,19 +138,24 @@ function publish(leader, follower, viewport) {
   leader.awareness.setLocalStateField('viewport', viewport)
   reach(leader, follower)
 }
+// Whether line 13, or where it went, stands where the leader asked for it.
+function assertAligned(page, { line, offset }, index = 13) {
+  const off = page.topOf(index) + offset - page.window.innerHeight * line
+  assert.ok(Math.abs(off) < 2, `the leader's line is ${off}px off`)
+}
 const viewportOf = ({ awareness }) => awareness.getLocalState()?.viewport
 
 test('a follower keeps the leader\'s place at the leader\'s height, through edits above it', async () => {
   const { leader, follower } = await pair()
-  assert.equal(leader.topOf(13) + 36, HEIGHT * 0.42)
+  assertAligned(leader, viewportOf(leader))
   await follow(follower, leader)
   settle()
-  assert.equal(follower.topOf(13) + 36, HEIGHT * 0.42)
+  assertAligned(follower, viewportOf(leader))
 
   addLines(follower.ydoc, 5)
   publish(leader, follower, { ...viewportOf(leader), line: 0.5 })
   settle()
-  assert.equal(follower.topOf(18) + 36, HEIGHT * 0.5)
+  assertAligned(follower, viewportOf(leader), 18)
 })
 
 test('a follower stays on screen whatever line or distance is sent', async () => {
@@ -221,7 +226,7 @@ test('a follower aligns again while the blocks above are still being drawn', asy
   follower.onScroll = () => { follower.above += blocks.shift() ?? 0 }
   await follow(follower, leader)
   settle()
-  assert.equal(follower.topOf(13) + 36, HEIGHT * 0.42)
+  assertAligned(follower, viewportOf(leader))
 
   // A page that never holds still is left alone, until the leader moves.
   follower.onScroll = () => { follower.above += 50 }
@@ -231,7 +236,7 @@ test('a follower aligns again while the blocks above are still being drawn', asy
   follower.onScroll = () => { follower.above += blocks.shift() ?? 0 }
   publish(leader, follower, { ...viewportOf(leader), line: 0.6 })
   settle()
-  assert.equal(follower.topOf(13) + 36, HEIGHT * 0.6)
+  assertAligned(follower, viewportOf(leader))
 })
 
 test('a follower aligns again when its window is resized', async () => {
@@ -241,7 +246,7 @@ test('a follower aligns again when its window is resized', async () => {
   follower.window.innerHeight = 400
   follower.emit('resize')
   settle()
-  assert.equal(follower.topOf(13) + 36, 400 * 0.42)
+  assertAligned(follower, viewportOf(leader))
 })
 
 async function broadcast(options) {

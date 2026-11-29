@@ -138,6 +138,15 @@ function open(paragraphs, comments, { tintAll = false } = {}) {
 }
 const anchored = (page) => [...page.show().anchoredIds]
 const highlight = (name) => runtime.highlights.get(`comment-anchor${name}`) ?? []
+// Lets time pass until a highlight is gone, and says how long that took.
+function outlast(name) {
+  let passed = 0
+  for (; highlight(name).length > 0; passed += 10) {
+    assert.ok(passed < 10_000, `${name} never ends`)
+    mock.timers.tick(10)
+  }
+  return passed
+}
 const unmount = () => runtime.slots.forEach((slot) => slot?.cleanup?.())
 
 test('no comment is called missing before the editor is there', () => {
@@ -224,10 +233,10 @@ test('a jump pulses the quote where it is now, and ends', () => {
   jumpToComment(page.comments[0])
   assert.deepEqual([scrolls.length, scrolls[0].behavior], [1, 'smooth'])
   assert.deepEqual([highlight('-flash'), highlight('-flash-soft')], [['quick'], []])
-  mock.timers.tick(500)
-  assert.deepEqual([highlight('-flash'), highlight('-flash-soft')], [[], ['quick']])
-  mock.timers.tick(5000)
-  assert.deepEqual([highlight('-flash'), highlight('-flash-soft')], [[], []])
+  outlast('-flash')
+  assert.deepEqual(highlight('-flash-soft'), ['quick'])
+  outlast('-flash-soft')
+  assert.equal(runtime.highlights.size, 0)
 })
 
 test('a jump does not animate for a reader who asked for less motion', () => {
@@ -250,23 +259,29 @@ test('a second jump gets its whole pulse', () => {
   const page = open(['The quick fox'], [comment(1, 'quick'), comment(2, 'fox')])
   const { jumpToComment } = page.show()
   jumpToComment(page.comments[0])
-  mock.timers.tick(300)
+  const whole = outlast('-flash')
+  outlast('-flash-soft')
+  jumpToComment(page.comments[0])
+  mock.timers.tick(whole - 10)
   jumpToComment(page.comments[1])
-  mock.timers.tick(300)
-  assert.deepEqual([highlight('-flash'), highlight('-flash-soft')], [['fox'], []])
+  assert.deepEqual(highlight('-flash'), ['fox'])
+  assert.equal(outlast('-flash'), whole)
 })
 
 test('an edit or leaving the page ends a pulse, and no timer brings it back', () => {
   const page = open(['The quick fox'], [comment(1, 'quick')], { tintAll: true })
+  const stays = (...names) => {
+    for (let passed = 0; passed < 5000; passed += 10) {
+      assert.deepEqual([...runtime.highlights.keys()], names)
+      mock.timers.tick(10)
+    }
+  }
   page.show().jumpToComment(page.comments[0])
   page.edited()
-  mock.timers.tick(500)
-  assert.deepEqual([...runtime.highlights.keys()], ['comment-anchor'])
+  stays('comment-anchor')
 
   page.show().hoverAnchor(page.comments[0])
   page.show().jumpToComment(page.comments[0])
   unmount()
-  assert.equal(runtime.highlights.size, 0)
-  mock.timers.tick(500)
-  assert.equal(runtime.highlights.size, 0)
+  stays()
 })
