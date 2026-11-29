@@ -1,5 +1,6 @@
 class DocumentsController < InertiaController
   include DocumentWriteAuthorization
+  include OpenGraphCards
   rate_limit_document_creation
 
   SIGNED_IN_AUTO_CLAIM_WINDOW = 10.minutes
@@ -41,8 +42,8 @@ class DocumentsController < InertiaController
       recent: -> { home.recent },
       pinned: -> { home.pinned },
       continue_reading: -> { home.continue_reading },
-      today_label: now.strftime("%A, %-d %B"),
-      day_part: day_part(now),
+      today_label: home.today_label,
+      day_part: home.day_part,
       ui: { background: cookies[:pruf_background].to_s.presence_in(INDEX_BACKGROUNDS) || INDEX_BACKGROUNDS.first },
       # For the New page form when it is submitted before hydration.
       csrf_token: -> { form_authenticity_token },
@@ -100,9 +101,9 @@ class DocumentsController < InertiaController
     writable = document.writable_by?(owner_token, user: current_user)
     preview_editable = writable && %w[edit suggest].include?(mode)
     preview_sketch_interactive = writable && mode == "edit"
-    if !open_page_reload? &&
-       !document.formattable?(editable: preview_editable, sketch_interactive: preview_sketch_interactive)
-      return render_source(document, social_preview)
+    page = DocumentPage.new(document, editable: preview_editable, sketch_interactive: preview_sketch_interactive)
+    if !open_page_reload? && !page.formattable?
+      return render_source(document, page, social_preview)
     end
 
     # Claim the seed at page-render time so a fresh document paints its
@@ -129,41 +130,7 @@ class DocumentsController < InertiaController
       # the expensive parts entirely — preview HTML rendering and the Base64
       # Yjs state encode only run when the document prop is actually sent.
       document: -> {
-        content_html = preview_or_source(
-          document,
-          editable: preview_editable,
-          sketch_interactive: preview_sketch_interactive
-        )
-        yjs_state_b64 = embedded_yjs_state_b64(document)
-        document.slice(:id, :slug, :title, :content_format, :content_generation).merge(
-        # Only the client that won the seed claim applies the template; on
-        # every other load (every load of a live document) the seed is dead
-        # weight the size of the document, so it rides with the grant only.
-        seed_content: (document.seed_content if seed_granted),
-        seed_version: document.updated_at.iso8601(6),
-        seed_granted: seed_granted,
-        # Returned with the first seed write; see Document#seed_claim_token.
-        seed_claim: seed_claim,
-        seed_author_kind: document.seed_author_kind,
-        seed_author_name: document.seed_author_name,
-        has_state: document.yjs_state.present?,
-        yjs_state_b64:,
-        yjs_state_checksum: (document.yjs_state_checksum if yjs_state_b64),
-        # Server-rendered prose for an instant first paint; the live editor
-        # swaps in over it once Milkdown binds the hydrated Yjs state. The
-        # block count lets the preview adopt the long-document rendering the
-        # editor will use, so the two layers keep the same geometry.
-        content_html:,
-        content_blocks: DocumentPreviewHtml.block_count(content_html),
-        # Client-measured render geometry (Mermaid figure heights) persisted
-        # from earlier snapshots; the editor pre-sizes its diagram figures from
-        # the same hints the preview skeletons used, so neither layer jumps
-        # when mermaid finishes rendering.
-        render_hints: document.render_hints || {},
-        # First-H1 title derived on the server so the header reads correctly on
-        # first paint, before the editor mounts and derives the same title.
-        display_title: social_preview&.display_title || document.display_title
-      )
+        page.props(seed_granted:, seed_claim:, display_title: social_preview&.display_title)
       },
       # Ownership rides its own lazy prop so claim events reload cheaply —
       # never re-shipping the Yjs state embedded in the document prop above.
@@ -375,12 +342,7 @@ class DocumentsController < InertiaController
                   inertia: { errors: { document: "Delete failed — please try again" } }
   end
 
-  # The Yjs state rides in the page HTML (base64) so the editor binds an
-  # already-populated doc on first paint. Past this size the embed costs more
-  # than it saves — a 10 MB blob is 14 MB of HTML before any script runs — so
-  # the prop is omitted and the editor takes the SyncChannel handshake path
-  # it already uses for a document with no embedded state.
-  MAX_EMBEDDED_STATE_BYTES = 1.megabyte
+  MAX_EMBEDDED_STATE_BYTES = DocumentPage::MAX_EMBEDDED_STATE_BYTES
 
   # Editor clients debounce-push a derived snapshot { content, spans } so the
   # Agent API can read document state without a Yjs client.
@@ -508,13 +470,6 @@ class DocumentsController < InertiaController
     DocumentMetaChannel.broadcast_event(document, :title, title: document.title)
   end
 
-  def embedded_yjs_state_b64(document)
-    state = document.yjs_state
-    return nil if state.blank? || state.bytesize > MAX_EMBEDDED_STATE_BYTES
-
-    Base64.strict_encode64(state)
-  end
-
   # A browser-driven agent replacement (the WebMCP `thinkroom_update_document`
   # tool) persists through this session-authorized snapshot rather than the
   # Bearer API, so it names its agent here to get the same side effects as
@@ -530,14 +485,6 @@ class DocumentsController < InertiaController
       action: "updated_document", detail: document.title
     )
     { auto_rejected_suggestions: Suggestion.auto_reject_stale!(document, new_content: content) }
-  end
-
-  def day_part(time)
-    case time.hour
-    when 5..11 then "morning"
-    when 12..17 then "afternoon"
-    else "evening"
-    end
   end
 
   def sanitize_snapshot_spans(raw_spans)
@@ -624,35 +571,6 @@ class DocumentsController < InertiaController
     }
   end
 
-  # The landing page's static site card. page_title stays exactly "Thinkroom"
-  # so the browser tab title is unchanged; copy comes from SiteOgImage so the
-  # meta tags can't drift from the rendered card.
-  def site_open_graph
-    {
-      title: "Thinkroom",
-      page_title: "Thinkroom",
-      description: "#{SiteOgImage::TAGLINE} #{SiteOgImage::BYLINE}",
-      url: root_url,
-      type: "website",
-      image_url: site_og_image_url(v: SiteOgImage.url_version),
-      image_alt: "Thinkroom — #{SiteOgImage::TAGLINE.downcase}"
-    }
-  end
-
-  def document_open_graph(document, preview)
-    {
-      title: preview.title,
-      page_title: preview.page_title,
-      description: preview.description,
-      url: document_page_url(document.slug),
-      image_url: document_og_image_url(
-        document.slug,
-        v: DocumentOgImage.url_version(document)
-      ),
-      image_alt: "Thinkroom shared document preview for “#{preview.title}”."
-    }
-  end
-
   def link_preview_user_agent?
     request.user_agent.to_s.match?(LINK_PREVIEW_USER_AGENTS)
   end
@@ -691,22 +609,13 @@ class DocumentsController < InertiaController
     request.headers["X-Inertia-Partial-Component"] == "documents/show"
   end
 
-  # An open page keeps its editor, so there the source only fills the preview.
-  def preview_or_source(document, **preview_options)
-    return document.preview_html(**preview_options) if document.formattable?(**preview_options)
-
-    helpers.tag.pre(helpers.tag.code(document_source(document)))
-  end
-
-  def document_source(document) = document.current_content.to_s.scrub.tr("\0", "\uFFFD")
-
   # The document as text, on a page that starts no editor. An Inertia request
   # is sent to load that page whole.
-  def render_source(document, social_preview)
+  def render_source(document, page, social_preview)
     return inertia_location(request.original_url) if request.inertia?
 
     @without_scripts = true
-    @source = document_source(document)
+    @source = page.source
     @source_title = social_preview.display_title
     @source_text_path = document_page_path(document.slug, format: :txt)
     render "documents/source", formats: :html
