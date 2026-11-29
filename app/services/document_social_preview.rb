@@ -68,7 +68,7 @@ class DocumentSocialPreview
   def page_title_for(raw_title)
     PAGE_TITLE_SUFFIXES.each do |suffix|
       descriptive = "#{raw_title}#{suffix}"
-      return descriptive if descriptive.scan(/\X/).length <= PAGE_TITLE_MAX_GRAPHEMES
+      return descriptive if descriptive.each_grapheme_cluster.size <= PAGE_TITLE_MAX_GRAPHEMES
     end
 
     title_budget = PAGE_TITLE_MAX_GRAPHEMES - PAGE_TITLE_FALLBACK_SUFFIX.scan(/\X/).length

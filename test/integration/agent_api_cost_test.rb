@@ -140,6 +140,21 @@ class AgentApiCostTest < ActionDispatch::IntegrationTest
     ActiveSupport::Notifications.unsubscribe(subscriber)
   end
 
+  test "listing an account's documents reads none of their sources or editor state" do
+    2.times { live_document }
+    queries = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| queries << payload[:sql] }
+    get api_docs_path, headers: @headers
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+
+    assert_response :success
+    assert_equal %w[slug title share_url api_url content_format created_at updated_at],
+                 response.parsed_body["documents"].first.keys
+    reads = queries.grep(/FROM "documents"/)
+    assert_equal 1, reads.size
+    assert_no_match(/"documents"\.\*|yjs_state|content_markdown|seed_markdown|provenance_spans/, reads.first)
+  end
+
   test "elements carrying reserved attributes are still stripped or kept by trust" do
     source = %(<p><span data-provenance data-kind="ai" data-author="A" data-state="pending">x</span><b data-color="red">y</b></p>)
     assert_equal "<p><span>x</span><b>y</b></p>", HtmlDocumentSanitizer.external(source).content

@@ -161,8 +161,7 @@ class Suggestion < ApplicationRecord
   end
 
   def as_props
-    slice(:id, :author_name, :author_kind, :intent, :body, :anchor_text, :replaces, :status)
-      .merge(created_at: created_at.iso8601)
+    { id:, author_name:, author_kind:, intent:, body:, anchor_text:, replaces:, status:, created_at: created_at.iso8601 }
   end
 
   private

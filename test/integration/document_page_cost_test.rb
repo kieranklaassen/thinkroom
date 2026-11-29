@@ -127,4 +127,17 @@ class DocumentPageCostTest < ActionDispatch::IntegrationTest
     assert_equal 1, queries.count { |sql| sql.start_with?('SELECT "documents".*') }, queries.join("\n")
     assert_not document.yjs_document_updates.exists?
   end
+
+  test "the build digest is read once when the assets cannot be rebuilt" do
+    config = ViteRuby.config
+    original = config.method(:auto_build)
+    { false => 1, true => 3 }.each do |auto_build, reads|
+      config.define_singleton_method(:auto_build) { auto_build }
+      InertiaController.instance_variable_set(:@last_digest, nil)
+      assert_equal(reads, count_calls(ViteRuby, :digest) { 3.times { InertiaController.safe_vite_digest } })
+    end
+    assert_equal ViteRuby.digest, InertiaController.safe_vite_digest
+  ensure
+    config.define_singleton_method(:auto_build, original)
+  end
 end
