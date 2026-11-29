@@ -109,7 +109,6 @@ function DismissibleNotice({ message, isError = false, onDismiss }: { message: s
   )
 }
 
-/** One pack's heading around the rows of its lenses. */
 function Pack({ pack, busy, onRemove, children }: { pack: WritingPackPayload; busy: boolean; onRemove: () => void; children: ReactNode }) {
   return (
     <section className="compound-pack" aria-label={`Pack ${pack.display_name}`}>
@@ -221,7 +220,6 @@ function Finding({ finding, lens, changed, anchored, canWrite, onJumpTo, onHover
   )
 }
 
-/** The Add pack button, and the form it opens. The form stays open after adding. */
 function AddPack({ busy, onAdd }: { busy: boolean; onAdd: (locator: string) => void }) {
   const [isOpen, setIsOpen] = useState(false)
   const [locator, setLocator] = useState('')
