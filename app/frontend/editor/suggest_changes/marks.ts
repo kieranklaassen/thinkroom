@@ -5,11 +5,6 @@ import {
   modification as baseModification,
 } from '@handlewithcare/prosemirror-suggest-changes'
 
-export interface SuggestionMarkAttrs {
-  id: string | number
-  author: string
-}
-
 /** Single source of truth for the track-changes mark type names — consumed
  *  by the guard plugin, the doc scan, and the provenance summary so a rename
  *  or addition never needs hunting through call sites. */

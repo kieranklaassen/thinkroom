@@ -31,9 +31,6 @@ class WritingPack < ApplicationRecord
 
   def short_sha = source_sha.to_s.first(7)
 
-  # `owner/repo@ref` for display and for re-installing.
-  def locator_with_ref = source_ref.present? ? "#{source_locator}@#{source_ref}" : source_locator
-
   def as_props(disabled_keys: [])
     {
       id:, name:, display_name:, description:, version:, source_kind:, source_locator:, source_ref:, source_sha:, short_sha:,

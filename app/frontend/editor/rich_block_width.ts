@@ -1,7 +1,6 @@
 import { Plugin, PluginKey } from '@milkdown/kit/prose/state'
 import { $prose } from '@milkdown/kit/utils'
 
-export const DEFAULT_RICH_CONTENT_WIDTH = 960
 export const MIN_RICH_CONTENT_WIDTH = 640
 export const MAX_RICH_CONTENT_WIDTH = 1200
 export const RICH_BLOCK_WIDTH_EVENT = 'thinkroom:rich-block-width'

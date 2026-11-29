@@ -1,27 +1,4 @@
 /* --------------------------- Suggestion cards ----------------------------- */
-.suggestion-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.suggestion-card {
-  background: var(--surface-raised);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 0.75rem 0.85rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  animation: card-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  transition: opacity 160ms ease, transform 160ms ease;
-}
-
-.suggestion-card.is-leaving {
-  opacity: 0;
-  transform: translateX(8px);
-}
-
 @keyframes card-in {
   from {
     opacity: 0;
@@ -58,22 +35,6 @@
 .suggestion-intent {
   font-size: 0.72rem;
   color: var(--ink-soft);
-}
-
-.suggestion-replaces {
-  font-size: 0.72rem;
-  color: var(--ink-faint);
-  font-style: italic;
-}
-
-.suggestion-body {
-  font-family: var(--font-doc);
-  font-size: 0.85rem;
-  line-height: 1.55;
-  color: var(--ink);
-  white-space: pre-wrap;
-  max-height: 9rem;
-  overflow-y: auto;
 }
 
 .suggestion-actions {
