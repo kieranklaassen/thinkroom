@@ -625,3 +625,291 @@ test('a writer still waiting after a drop asks again after the whole delay', (t)
   h.tick(1)
   assert.equal(h.requests().length, 2)
 })
+
+// Frames sent and events heard, in the order they happened.
+function recordOrder(h) {
+  const order = []
+  const { send } = h.subscription
+  h.subscription.send = (frame) => {
+    order.push(frame.type)
+    send(frame)
+  }
+  for (const event of ['synced', 'seed', 'stale', 'write-denied', 'access-changed']) {
+    h.provider.on(event, () => order.push(event))
+  }
+  return order
+}
+
+function stored(text) {
+  const doc = new Y.Doc()
+  doc.getText('t').insert(0, text)
+  return { update: toBase64(Y.encodeStateAsUpdate(doc)), sv: toBase64(Y.encodeStateVector(doc)) }
+}
+
+const textIn = (h) => h.doc.getText('t').toString()
+const peerTypes = (h, text, type = 'update') => h.receive({ type, update: stored(text).update })
+const reconnectParams = (h) => {
+  h.disconnect()
+  return JSON.parse(h.subscription.identifier)
+}
+
+// A writer that asked for the seed and went live on a peer's content first.
+function writerAwaitingLateAnswer(t, first = {}) {
+  const h = connect(t)
+  h.receive(handshake({ seed_pending: true, ...first }))
+  h.tick(3_000)
+  peerTypes(h, 'peer')
+  assert.equal(h.provider.synced, true)
+  return h
+}
+
+test('a frame this client sent itself is ignored, and a peer’s reply to a handshake is merged', (t) => {
+  const h = connect(t)
+  h.receive(handshake())
+  h.receive({ type: 'update', cid: h.provider.clientId, update: stored('own').update })
+  assert.equal(textIn(h), '')
+  peerTypes(h, 'peer', 'sync-reply')
+  assert.equal(textIn(h), 'peer')
+})
+
+test('only an edit refused for good, not an empty presence frame, is warned about', (t) => {
+  const h = connect(t)
+  h.receive(handshake())
+  h.type('a')
+  refuse(h)
+  h.receive({ type: 'awareness' })
+  h.receive({ type: 'awareness-leave' })
+  assert.equal(console.warn.mock.callCount(), 0)
+  h.tick(250)
+  h.receive({ type: 'nack', seq: 2, reason: 'invalid' })
+  assert.deepEqual(console.warn.mock.calls.map((call) => call.arguments), [
+    ['CableProvider: server rejected update', 'invalid'],
+  ])
+})
+
+test('a denied write discards the copy only when it is stale and its seed claim is unsettled', (t) => {
+  for (const [claimed, frame, event, discarded] of [
+    [true, { stale: true }, 'stale', true],
+    [true, { reason: 'stale' }, 'stale', true],
+    [true, { reason: 'locked' }, 'write-denied', false],
+    [false, { stale: true }, 'stale', false],
+    [false, { reason: 'stale' }, 'stale', false],
+    [false, {}, 'write-denied', false],
+  ]) {
+    t.mock.timers.reset()
+    const h = connect(t)
+    h.receive(handshake(claimed ? { seed: true, seed_content: 'x', seed_claim: 'claim' } : {}))
+    h.type('a')
+    h.type('b')
+    const order = recordOrder(h)
+    h.provider.on(event, () => order.push(h.provider.inFlight, h.provider.queued.length))
+    h.receive({ type: 'write-denied', ...frame })
+    const name = JSON.stringify([claimed, frame])
+    assert.deepEqual(order, [event, null, 0], name)
+    assert.equal(h.provider.discarded, discarded, name)
+    assert.equal(h.provider.seedClaim, claimed ? 'claim' : null, name)
+  }
+})
+
+test('another generation drops the edits, hands back a grant and then says the copy is stale', (t) => {
+  for (const [seed, frames] of [[true, ['seed-decline', 'stale']], [false, ['stale']]]) {
+    t.mock.timers.reset()
+    const h = connect(t)
+    h.receive(handshake())
+    h.type('a')
+    h.disconnect()
+    const order = recordOrder(h)
+    h.provider.on('stale', () => order.push(h.provider.queued.length))
+    h.receive(handshake({ generation: 2, seed, ...stored('new') }))
+    assert.deepEqual(order, [...frames, 0])
+    assert.equal(textIn(h), 'a')
+  }
+})
+
+test('another generation stops the wait for the seed before anyone hears of it', (t) => {
+  const h = connect(t)
+  h.receive(handshake({ seed_pending: true }))
+  const order = recordOrder(h)
+  h.provider.on('stale', () => peerTypes(h, 'peer'))
+  h.receive(handshake({ generation: 2 }))
+  assert.deepEqual(order, ['stale'], 'content that arrives now does not make the stale copy live')
+})
+
+test('another generation leaves the one this client has, and the state of its connection', (t) => {
+  const h = connect(t)
+  h.receive(handshake())
+  h.receive(handshake({ generation: 2 }))
+  assert.equal(h.provider.synced, true)
+  assert.equal(reconnectParams(h).generation, 1)
+})
+
+test('a handshake that names no generation is not stale and keeps the known one', (t) => {
+  const h = connect(t)
+  h.receive(handshake())
+  const order = recordOrder(h)
+  h.receive(handshake({ generation: undefined }))
+  assert.deepEqual(order, ['synced', 'awareness'])
+  assert.equal(reconnectParams(h).generation, 1)
+})
+
+test('another generation is told before the seed claim is looked at', (t) => {
+  const h = connect(t)
+  h.receive(handshake({ seed: true, seed_content: 'x', seed_claim: 'claim' }))
+  h.type('seed')
+  const order = recordOrder(h)
+  h.receive(handshake({ generation: 2, seed: true, ...stored('theirs') }))
+  assert.deepEqual(order, ['seed-decline', 'stale'])
+  assert.equal(h.provider.discarded, false)
+})
+
+test('another generation uses up the seed-request it may have answered', (t) => {
+  const h = writerAwaitingLateAnswer(t)
+  h.receive(handshake({ generation: 2 }))
+  h.type('a')
+  h.receive(handshake())
+  assert.equal(h.updates().length, 2, 'the next handshake is a new subscription and resends the edit')
+})
+
+test('a handshake without a state vector leaves the seed claim unsettled', (t) => {
+  const h = connect(t)
+  h.receive(handshake({ seed: true, seed_content: 'x', seed_claim: 'claim' }))
+  h.type('seed')
+  h.disconnect()
+  h.receive(handshake({ sv: undefined, seed_pending: true }))
+  assert.equal(h.provider.seedClaim, 'claim')
+  assert.equal(h.provider.synced, true)
+})
+
+test('a reader with a local seed goes live again while nothing is stored, and is stale once something may be', (t) => {
+  for (const [frame, live] of [
+    [{ seed_pending: true }, true],
+    [{ seed_pending: true, update: '' }, true],
+    [{ seed_pending: true, update: undefined }, true],
+    [{ seed: true }, true],
+    [{}, false],
+    [{ update: '' }, false],
+    [{ seed: true, ...stored('theirs') }, false],
+  ]) {
+    t.mock.timers.reset()
+    const h = connect(t, { canWrite: false })
+    h.receive(handshake({ seed_pending: true, seed_content: 'x', generation: undefined }))
+    h.type('seed')
+    h.disconnect()
+    const order = recordOrder(h)
+    h.receive(handshake({ seed_content: 'x', checksum: 'stored', generation: 5, ...frame }))
+    const name = JSON.stringify(frame)
+    assert.deepEqual(order, live ? ['synced', 'awareness'] : ['stale'], name)
+    assert.equal(h.provider.discarded, !live, name)
+    assert.equal(textIn(h), 'seed', name)
+    const { checksum, generation } = reconnectParams(h)
+    assert.deepEqual([checksum, generation], [undefined, undefined], name)
+  }
+})
+
+test('a late answer without a grant only merges what it carries', (t) => {
+  for (const frame of [{ update: '' }, { update: undefined }, stored(' late')]) {
+    t.mock.timers.reset()
+    const h = writerAwaitingLateAnswer(t, { generation: undefined })
+    const order = recordOrder(h)
+    h.receive(handshake({ checksum: 'stored', generation: 5, ...frame }))
+    assert.deepEqual(order, [])
+    assert.equal(h.provider.synced, true)
+    assert.equal(textIn(h).length, frame.update ? 9 : 4)
+    const { checksum, generation } = reconnectParams(h)
+    assert.deepEqual([checksum, generation], [undefined, undefined])
+  }
+})
+
+test('a late grant is handed back before what came with it is merged', (t) => {
+  const h = writerAwaitingLateAnswer(t)
+  let textWhenDeclined
+  const { send } = h.subscription
+  h.subscription.send = (frame) => {
+    if (frame.type === 'seed-decline') textWhenDeclined = textIn(h)
+    send(frame)
+  }
+  h.receive(handshake({ seed: true, seed_claim: 'claim', ...stored(' late') }))
+  assert.equal(textWhenDeclined, 'peer')
+  assert.equal(textIn(h).length, 9)
+})
+
+test('a new subscription merges the stored state before this client counts as live, and does not send it back', (t) => {
+  const h = connect(t)
+  h.receive(handshake())
+  let syncedWhenMerged
+  h.doc.on('update', () => { syncedWhenMerged = h.provider.synced })
+  h.receive(handshake(stored('theirs')))
+  assert.equal(syncedWhenMerged, false)
+  assert.equal(h.provider.synced, true)
+  assert.equal(textIn(h), 'theirs')
+  assert.equal(h.updates().length, 0)
+})
+
+test('a new subscription to an unchanged document goes live without an update', (t) => {
+  const h = connect(t)
+  h.receive(handshake({ update: '', checksum: 'stored' }))
+  assert.equal(h.provider.synced, true)
+  assert.equal(reconnectParams(h).checksum, 'stored')
+  h.receive(handshake({ update: undefined }))
+  assert.equal(h.provider.synced, true)
+  assert.ok(!('checksum' in reconnectParams(h)), 'a handshake without a checksum leaves none')
+})
+
+test('a reader that already holds content neither answers a grant nor takes its template', (t) => {
+  for (const before of [{}, stored('theirs')]) {
+    t.mock.timers.reset()
+    const h = connect(t, { canWrite: false })
+    if (!before.update) h.type('local')
+    const order = recordOrder(h)
+    h.receive(handshake({ seed: true, seed_content: 'x', seed_claim: 'claim', ...before }))
+    assert.deepEqual(order, ['synced', 'awareness'])
+    assert.equal(h.provider.seedContent, null)
+    assert.equal(h.provider.seedClaim, null)
+  }
+})
+
+test('a reader takes the template only from a handshake that says the seed is pending', (t) => {
+  const h = connect(t, { canWrite: false })
+  const order = recordOrder(h)
+  h.receive(handshake({ seed_content: 'x' }))
+  assert.deepEqual(order, ['synced', 'awareness'])
+  assert.equal(h.provider.seedContent, null)
+})
+
+test('a reader that hands a grant back is already waiting for content when it reports its access', (t) => {
+  const h = connect(t, { canWrite: false })
+  const order = recordOrder(h)
+  h.provider.on('access-changed', () => peerTypes(h, 'peer'))
+  h.receive(handshake({ seed: true, seed_content: 'x', seed_claim: 'claim' }))
+  assert.deepEqual(order, ['seed-decline', 'access-changed', 'synced', 'awareness'])
+})
+
+test('a waiting writer is not live, and reports changed access only once it is waiting again', (t) => {
+  const h = connect(t)
+  h.receive(handshake())
+  const order = recordOrder(h)
+  h.receive(handshake({ seed_pending: true }))
+  assert.equal(h.provider.synced, false)
+  h.provider.on('access-changed', () => peerTypes(h, 'peer'))
+  h.receive(handshake({ seed_pending: true, seed_content: 'x' }))
+  assert.deepEqual(order, ['access-changed', 'synced', 'awareness'])
+})
+
+test('the whole seed and its claim are in place when it is announced, and that comes before the document is live', (t) => {
+  const h = connect(t)
+  const { provider } = h
+  const order = recordOrder(h)
+  let seen
+  provider.on('seed', () => {
+    const { seedContent, seedClaim, seedFormat, seedAuthorKind, seedAuthorName, synced } = provider
+    seen = [seedContent, seedClaim, seedFormat, seedAuthorKind, seedAuthorName, synced]
+  })
+  const grant = { seed: true, seed_content: 'x', seed_claim: 'claim' }
+  h.receive(handshake({ ...grant, content_format: 'html', seed_author_kind: 'agent', seed_author_name: 'Ada' }))
+  assert.deepEqual(order, ['seed', 'synced', 'awareness'])
+  assert.deepEqual(seen, ['x', 'claim', 'html', 'agent', 'Ada', false])
+
+  h.disconnect()
+  h.receive(handshake({ ...grant, seed_claim: undefined }))
+  assert.deepEqual(seen, ['x', null, 'markdown', null, null, false])
+})
