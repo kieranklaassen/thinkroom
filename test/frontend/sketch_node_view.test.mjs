@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import path from 'node:path'
@@ -203,6 +204,39 @@ test('the tape varies with the sketch id and follows it', () => {
   assert.notDeepEqual(tape(), ['100px', '10px', '-1.1deg'])
 })
 
+test('the tape is the one the server drew for the same id', () => {
+  const ids = ['sketch-Flow_42', '3f0c9a5e-7d1b-4e7f-9a31-5b2d8c6e4f10', 'Z'.repeat(100)]
+  const drawn = execFileSync('ruby', [
+    '-e', 'load ARGV.shift; ARGV.each { |id| puts SketchPreview.send(:tape_style, id) }',
+    fileURLToPath(new URL('../../app/services/sketch_preview.rb', import.meta.url)), ...ids,
+  ], { encoding: 'utf8' }).trim().split('\n')
+  const tapes = ids.map((id) => {
+    const { dom } = start(sketch({ id }))
+    return ['width', 'offset', 'angle'].map((name) => `--sketch-tape-${name}: ${dom.style[`--sketch-tape-${name}`]}`).join('; ')
+  })
+  assert.deepEqual(tapes, drawn)
+})
+
+test('a sketch is announced by its title, or as a sketch, with the words in it', () => {
+  const words = {
+    ...sceneAt(0),
+    elements: ['Start', ' End ', 'Start', ' '].map((text, i) => ({ id: `t${i}`, type: 'text', x: 0, y: 0, width: 10, height: 10, text })),
+  }
+  const label = (data) => start(sketch(data)).dom.attributes['aria-label']
+  assert.equal(label({ scene: words }), 'Flow: Start, End')
+  assert.equal(label({ scene: words, description: '' }), 'Sketch: Start, End')
+  assert.equal(label({ description: '' }), 'Sketch')
+})
+
+test('a sketch that becomes read-only loses its role, tab stop and tooltip', () => {
+  const { view, state, dom, title } = start()
+  assert.deepEqual([dom.attributes.role, dom.tabIndex, dom.title], ['button', 0, 'Edit sketch'])
+  state.enabled = false
+  view.update(sketch())
+  assert.deepEqual([dom.attributes.role, dom.tabIndex, dom.title], [undefined, undefined, undefined])
+  assert.deepEqual([title.readOnly, title.tabIndex, title.placeholder], [true, -1, ''])
+})
+
 test('a reader gets a plain sketch, and each redraw asks again', () => {
   const { view, state, dom, caption, title, remove, download } = start(sketch(), { enabled: false })
   assert.deepEqual([dom.className, caption.className], ['thinkroom-sketch', 'thinkroom-sketch-caption'])
@@ -299,6 +333,20 @@ test('only a changed scene is redrawn', async () => {
   assert.equal(runtime.measured.length, 1)
   assert.equal(view.title.value, 'Renamed')
   assert.equal(view.dom.attributes['aria-label'], 'Renamed')
+})
+
+test('a new height alone resizes the preview without redrawing it', async () => {
+  runtime.stored = STORED
+  const view = start()
+  await null
+  runtime.exact[0].resolve(new FakeElement('exact'))
+  await settled()
+  const [shown] = view.preview.children
+  view.view.update(sketch({ height: 500 }))
+  await settled()
+  assert.equal(view.preview.style.height, '500px')
+  assert.deepEqual([view.preview.children.length, view.preview.children[0] === shown], [1, true])
+  assert.deepEqual([runtime.measured.length, runtime.exact.length], [1, 1])
 })
 
 test('a new width redraws; the same width or none does not', async () => {
@@ -491,6 +539,16 @@ test('a collaborator\'s title is shown unless this one is being typed', () => {
   assert.equal(calls.at(-1)[1].description, 'last')
 })
 
+for (const typed of ['mine', '']) test(`an unrelated update keeps the title being typed (${typed || 'emptied'})`, () => {
+  const { view, title, caption, calls } = start()
+  document.activeElement = title
+  type(title, typed)
+  view.update(sketch({ x: 1 }))
+  assert.deepEqual([title.value, caption.classList.contains('is-empty')], [typed, typed === ''])
+  mock.timers.tick(300)
+  assert.deepEqual(calls, [['save', { ...sketch({ x: 1 }).data, description: typed }]])
+})
+
 test('delete reports the sketch, only when editing is on, and opens nothing', () => {
   const { remove, state, view, calls } = start()
   assert.equal(fire(remove, 'click').defaultPrevented, true)
@@ -593,6 +651,21 @@ test('a destroyed sketch lets go of everything, and reports the close last', asy
   mock.timers.tick(5000)
   assert.deepEqual(calls, [['close', 'a']])
   assert.equal(runtime.downloads.length, 1)
+})
+
+test('the title and the download have let go before the close is reported', () => {
+  const { view, state, title, download, calls } = start()
+  type(title, 'A')
+  state.controls = { ...state.controls, close: (id) => {
+    // Closing can take the focus, or the sketch, off the page.
+    fire(title, 'blur')
+    fire(download, 'click')
+    mock.timers.tick(300)
+    calls.push(['close', id])
+  } }
+  view.destroy()
+  assert.deepEqual(calls, [['close', 'a']])
+  assert.deepEqual(runtime.downloads, [])
 })
 
 test('a collaborator\'s title does not replace one waiting to be saved', () => {
