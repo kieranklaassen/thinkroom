@@ -855,6 +855,24 @@ test('a new subscription to an unchanged document goes live without an update', 
   assert.ok(!('checksum' in reconnectParams(h)), 'a handshake without a checksum leaves none')
 })
 
+test('a handshake whose state cannot be read leaves the client not live, with the checksum and generation it had', (t) => {
+  const whole = Buffer.from(stored('theirs').update, 'base64')
+  const malformed = { update: toBase64(whole.subarray(0, whole.length / 2)), checksum: 'new', generation: 1 }
+  for (const wasLive of [false, true]) {
+    t.mock.timers.reset()
+    const h = connect(t, { initialChecksum: 'page' })
+    if (wasLive) h.receive(handshake({ checksum: 'stored', generation: undefined }))
+    assert.equal(h.provider.synced, wasLive)
+    const order = recordOrder(h)
+    assert.throws(() => h.receive(handshake(malformed)), /Unexpected end of array/)
+    assert.equal(h.provider.synced, false)
+    assert.deepEqual(order, [])
+    const params = reconnectParams(h)
+    assert.equal(params.checksum, wasLive ? 'stored' : 'page')
+    assert.ok(!('generation' in params))
+  }
+})
+
 test('a reader that already holds content neither answers a grant nor takes its template', (t) => {
   for (const before of [{}, stored('theirs')]) {
     t.mock.timers.reset()

@@ -78,6 +78,7 @@ registerHooks({
 })
 
 const { useComments } = await import('../../app/frontend/pages/documents/use_comments.ts')
+const { useCommentResolution } = await import('../../app/frontend/pages/documents/use_comment_resolution.ts')
 
 const COMMENT = { id: 7, author_name: 'Ada', author_kind: 'human', body: 'Saved', anchor_text: null, resolved: false, created_at: '' }
 
@@ -388,6 +389,28 @@ test('a check that was overtaken by dismissing or posting changes nothing', () =
   assert.equal(page.render().checkingComment, true)
 })
 
+test('of two checks started from one render, only the newer answer counts', () => {
+  const page = openUncertain()
+  const { checkFailedComment } = page.render()
+  checkFailedComment()
+  const older = lastVisit('reload')
+  checkFailedComment()
+  const newer = lastVisit('reload')
+  assert.notEqual(older, newer)
+
+  answerCheck([COMMENT], older)
+  assert.equal(page.render().checkingComment, true)
+  assertDraftKept()
+
+  answerCheck([COMMENT, SAVED], newer)
+  // Nor does an older answer that comes last bring the draft back.
+  for (const late of [() => {}, () => answerCheck([COMMENT], older)]) {
+    late()
+    const { failedComment, commentNotice, checkingComment } = page.render()
+    assert.deepEqual([failedComment, commentNotice, checkingComment], [null, ALREADY_SAVED, false])
+  }
+})
+
 test('resolving marks only its comment, and asks once', () => {
   const page = open()
   const other = { ...COMMENT, id: 9 }
@@ -454,6 +477,48 @@ test('an unconfirmed resolve says so and reloads until that comment is confirmed
     assert.equal(resolveNext(9, (o) => o.onSuccess()), UNRESOLVED)
     assert.equal(resolveNext(7, (o) => o.onSuccess()), null)
   }
+})
+
+test('a change to the resolving or unconfirmed comments leaves what an earlier render was given as it was', () => {
+  Object.assign(runtime, { slots: [], effects: [] })
+  runtime.visits.length = 0
+  const other = { ...COMMENT, id: 9 }
+  const commentsRef = { current: [COMMENT, other] }
+  const renderResolution = () => {
+    runtime.cursor = 0
+    return useCommentResolution({ commentsRef, canComment: true, identityName: 'Ada' })
+  }
+  const resolveNext = (comment) => {
+    renderResolution().resolveComment(comment)
+    return lastVisit('patch')
+  }
+  const given = []
+  let first, second
+  for (const step of [
+    () => {},
+    () => { first = resolveNext(COMMENT) },
+    () => { second = resolveNext(other) },
+    () => first.onCancel(),
+    () => first.onFinish(),
+    () => second.onCancel(),
+    () => second.onFinish(),
+    () => resolveNext(COMMENT).onSuccess(),
+    () => resolveNext(other).onSuccess(),
+  ]) {
+    step()
+    given.push(renderResolution())
+  }
+  assert.deepEqual(given.map(({ resolvingComments, resolveErrors }) => [[...resolvingComments], [...resolveErrors]]), [
+    [[], []],
+    [[7], []],
+    [[7, 9], []],
+    [[7, 9], [7]],
+    [[9], [7]],
+    [[9], [7, 9]],
+    [[], [7, 9]],
+    [[7], [9]],
+    [[7, 9], []],
+  ])
 })
 
 test('the notice prefers an unconfirmed resolve, then one in progress, then posting', () => {
