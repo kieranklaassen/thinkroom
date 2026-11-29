@@ -536,6 +536,43 @@ test('a click away drops the target, but not on its own chrome or in the text', 
   assert.deepEqual(listeners.get('pointerdown'), [])
 })
 
+test('a render keeps every targeting callback, and a new sheet opener replaces only the selection handler', () => {
+  const page = targeting()
+  const view = makeView({ from: 2, to: 6, text: 'words' })
+  page.handleRef.current = { editor: { action: (run) => run({ get: () => view }) } }
+  const callbacks = ['handleSelection', 'closeReview', 'navigateProvenance', 'handleAdvance']
+  const changed = () => {
+    const before = page.hook
+    page.render()
+    return callbacks.filter((name) => page.hook[name] !== before[name])
+  }
+  const [listener] = listeners.get('pointerdown')
+  Object.assign(page, { textTarget: REVIEW, reviewItems: [{ key: 'card' }], isMobile: true })
+  assert.deepEqual(changed(), [])
+  assert.deepEqual(listeners.get('pointerdown'), [listener])
+
+  emit('pointerdown', { target: new FakeElement('.milkdown .ProseMirror', '[data-provenance]') })
+  assert.equal(frames.size, 1)
+  page.openSuggestionSheet = () => {}
+  assert.deepEqual(changed(), ['handleSelection'])
+  assert.equal(listeners.get('pointerdown').length, 1)
+  assert.notEqual(listeners.get('pointerdown')[0], listener)
+  assert.equal(frames.size, 0, 'a replaced handler drops the look it had pending')
+})
+
+test('a step with nothing to show clears the target and the tint, and leaves focus and scroll alone', () => {
+  const page = targeting({ textTarget: REVIEW })
+  const view = makeView()
+  page.handleRef.current = { editor: { action: (run) => run({ get: () => view }) } }
+  const trigger = { isConnected: true, focuses: 0, focus: () => { trigger.focuses += 1 } }
+  page.hook.navigateProvenance('ai', trigger, true)
+  assert.deepEqual(page.sets, [null])
+  assert.deepEqual(runtime.highlights, [['review-target', null]])
+  assert.equal(page.render().reviewNotice, 'No AI text in this document.')
+  assert.equal(page.viewRef.current, view)
+  assert.deepEqual([view.focuses, view.dispatched, window.scrolls, trigger.focuses], [0, [], [], 0])
+})
+
 test('stepping through provenance reveals the passage, and closing returns to the control', () => {
   const page = targeting()
   const view = makeView()
