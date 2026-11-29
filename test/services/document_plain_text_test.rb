@@ -129,4 +129,12 @@ class DocumentPlainTextTest < ActiveSupport::TestCase
     end
     assert_equal "a, b. c!", DocumentPlainText.call(format: "html", content: "<p>a , b#{nbsp}. <b>c</b> !</p>")
   end
+
+  test "HTML sketches read as their meaning at the top level and nested" do
+    scene = %({"type":"excalidraw","version":2,"elements":[]})
+    sketch = ->(description) { %(<figure data-thinkroom-sketch data-scene='#{scene}' data-description="#{description}" data-format-version="1">raw</figure>) }
+    html = "#{sketch["One"]}<blockquote><p>between</p>#{sketch["Two"]}</blockquote><figure>plain</figure>"
+
+    assert_equal "Sketch: One between Sketch: Two plain", DocumentPlainText.call(format: "html", content: html)
+  end
 end

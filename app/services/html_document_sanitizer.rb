@@ -31,8 +31,11 @@ class HtmlDocumentSanitizer
   MAX_AUTHOR_LENGTH = 255
   MAX_SUGGESTION_ID_LENGTH = 255
   DROP_WITH_CONTENT = %w[script style iframe object embed template svg math].freeze
-  # The same elements by local name: svg and math have a namespace.
-  DROPPED = "descendant::*[#{DROP_WITH_CONTENT.map { |name| "local-name()='#{name}'" }.join(" or ")}]".freeze
+  # The same elements by local name: svg and math have a namespace. The test is
+  # Nokogiri's own because local-name() copies the name at every comparison.
+  DROPPED = "descendant::*[#{DROP_WITH_CONTENT.map { |name| "nokogiri-builtin:local-name-is('#{name}')" }.join(" or ")}]".freeze
+  # All that is left to clean once the tags are safe.
+  CLEANABLE = "descendant::*[@* or local-name()='img']".freeze
   PROVENANCE_ATTRIBUTES = %w[data-provenance data-kind data-author data-state].freeze
   SUGGESTION_ATTRIBUTES = %w[data-suggestion-id data-author].freeze
   SKETCH_ATTRIBUTES = %w[
@@ -58,7 +61,7 @@ class HtmlDocumentSanitizer
     def sanitize(source, trusted_metadata:)
       original = source.to_s
       source_fragment = DocumentHtml.parse(original)
-      source_fragment.xpath(DROPPED).remove
+      source_fragment.xpath(DROPPED, DocumentPlainText::NO_NAMESPACES).remove
       sanitized = Rails::HTML5::SafeListSanitizer.new.sanitize(
         source_fragment.to_html,
         tags: TAGS,
@@ -66,9 +69,7 @@ class HtmlDocumentSanitizer
       ).to_s
 
       fragment = DocumentHtml.parse(sanitized)
-      fragment.traverse do |node|
-        next unless node.element?
-
+      fragment.xpath(CLEANABLE, DocumentPlainText::NO_NAMESPACES).each do |node|
         sanitize_style(node)
         sanitize_image(node)
         sanitize_thinkroom_metadata(node, trusted: trusted_metadata)

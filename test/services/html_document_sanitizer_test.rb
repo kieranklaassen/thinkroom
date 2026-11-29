@@ -236,4 +236,29 @@ class HtmlDocumentSanitizerTest < ActiveSupport::TestCase
     assert_equal %w[svg style math template style], found.map(&:name)
     assert_equal fragment.css(HtmlDocumentSanitizer::DROP_WITH_CONTENT.join(",")).to_a, found.to_a
   end
+
+  test "every dropped element goes with its content, at any depth and in any namespace" do
+    HtmlDocumentSanitizer::DROP_WITH_CONTENT.each do |name|
+      [ name, name.upcase ].each do |tag|
+        element = name == "embed" ? "<#{tag}>" : "<#{tag}>gone</#{tag}>" # embed has no content
+        source = "#{element}<blockquote><p>kept <b>in#{element}</b></p></blockquote>"
+        content = HtmlDocumentSanitizer.external(source).content
+        assert_includes content, "kept <b>in"
+        assert_no_match(/gone|<#{name}/i, content, source)
+      end
+    end
+    foreign = "<p>a</p><svg><style>gone</style><g><text>gone</text></g></svg><math><mi>gone</mi></math><p>b</p>"
+    assert_equal "<p>a</p><p>b</p>", HtmlDocumentSanitizer.external(foreign).content
+  end
+
+  test "only elements with something to clean change" do
+    source = "<img><p>a<img alt=\"x\"></p><ul><li><p style=\"color:red\">b</p></li></ul>" \
+             "<table><tbody><tr><td style=\"text-align:CENTER\">c</td><td style=\"color:red\">d</td></tr></tbody></table>" \
+             "<p><a href=\"/a\">e</a></p>"
+    expected = "<p>a</p><ul><li><p>b</p></li></ul>" \
+               "<table><tbody><tr><td style=\"text-align: center\">c</td><td>d</td></tr></tbody></table>" \
+               "<p><a href=\"/a\">e</a></p>"
+    assert_equal expected, HtmlDocumentSanitizer.external(source).content
+    assert_equal expected, HtmlDocumentSanitizer.snapshot(source).content
+  end
 end
