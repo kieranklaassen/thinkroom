@@ -199,7 +199,7 @@ test('a switch and Remove act on their own reviewer and pack', () => {
 
 test('while packs are changing nothing else can change them', () => {
   const panel = open({ packBusy: true })
-  assert.ok(all(panel.render()).filter(({ props }) => props.role === 'switch').every(({ props }) => props.disabled))
+  assert.deepEqual(all(panel.render()).filter(({ props }) => props.role === 'switch').map(({ props }) => props.disabled), [true, true])
   assert.ok(panel.find('compound-pack-remove').disabled)
   assert.ok(panel.find('compound-add-pack-toggle').disabled)
 })

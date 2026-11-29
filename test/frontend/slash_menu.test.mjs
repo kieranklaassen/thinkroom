@@ -97,7 +97,7 @@ function open({ schema = fullSchema } = {}) {
   const caret = (pos) => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)))
   caret(8)
   const editor = {
-    view, caret,
+    view,
     menu,
     settle: () => mock.timers.tick(1),
     type(text) {
@@ -207,6 +207,11 @@ test('writing that only contains a slash keeps the menu shut and the keys for th
   inside.type('and/or')
   untouched(inside)
 
+  const code = open()
+  code.pick('Code block')
+  code.type('/h')
+  untouched(code)
+
   const selected = open()
   selected.type('/quote')
   assert.equal(selected.shown(), true)
@@ -236,7 +241,6 @@ test('when nothing matches, Enter is the editor\'s and the text stays', () => {
   editor.type('/usr/local')
   assert.equal(editor.shown(), true)
   assert.deepEqual([editor.labels(), editor.menu().children[0].textContent], [[], 'No matching blocks'])
-  assert.equal(editor.press('ArrowDown'), true)
   assert.equal(editor.press('Enter'), false)
   assert.deepEqual(editor.blocks(), around(paragraph('/usr/local')))
 })

@@ -118,7 +118,7 @@ function drawn(decoration) {
   return { text: label.textContent, label: label.style.backgroundColor, border: cursor.style.borderColor }
 }
 
-test('a reader shows at the words they are on, and moves with them', () => {
+test('a reader shows at the words they are on, and moves with them as the writer edits', () => {
   const page = shared()
   const writer = write(page)
   const ada = reader(page, 5)

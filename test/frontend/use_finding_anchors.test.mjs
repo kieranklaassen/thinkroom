@@ -5,7 +5,6 @@ import path from 'node:path'
 import test, { afterEach, beforeEach, mock } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Schema } from '@milkdown/kit/prose/model'
-import { EditorState } from '@milkdown/kit/prose/state'
 
 // A one-hook runtime: state lives in slots, so calling the hook again after a
 // change is its next render. Effects run after it, when their deps changed.
@@ -260,6 +259,9 @@ test('one reviewer\'s verdict on two copies of a paragraph shows once when one c
   assert.deepEqual([page.cards(), page.changed(), highlight('cw-1-fill')], [[['Same words', [1]]], [], ['words']])
   // Another question about the same words is another verdict.
   page.findings = [both[0], { ...both[1], question_id: 'other' }]
+  assert.deepEqual(page.cards(), [['Same words', [1, 2]]])
+  // So is another reviewer's.
+  page.findings = [both[0], { ...both[1], reviewer_key: 'cut' }]
   assert.deepEqual(page.cards(), [['Same words', [1, 2]]])
 })
 

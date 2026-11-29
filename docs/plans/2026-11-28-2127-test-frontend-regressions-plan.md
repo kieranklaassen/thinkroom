@@ -113,7 +113,7 @@ No file in `test/frontend` loads these modules. The browser checks in `script/` 
 - **Approach:** Two people with real awareness over one shared document and hand-run frames.
 - **Patterns to follow:** `test/frontend/viewport_follow.test.mjs`
 - **Test scenarios:**
-  - A peer's pointer shows at its words and follows edits; one's own never shows.
+  - A peer's pointer shows at its words and follows the writer's own edits; one's own never shows.
   - Unrelated presence changes dispatch nothing; a burst dispatches once.
   - An unreadable remote anchor hides only that pointer, and an unsafe colour is not used.
   - Broadcasting clears the caret, ignores touch, and skips an unchanged position.

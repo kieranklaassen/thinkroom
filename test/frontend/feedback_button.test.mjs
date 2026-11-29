@@ -193,16 +193,26 @@ test('a second recording is followed instead of the first', async () => {
   const page = open()
   page.record(recording())
   await page.answer(201, { id: 7, status: 'running' })
+  await page.answer(200, { id: 7, status: 'running' })
   page.record(recording('two'))
   await page.answer(201, { id: 8, status: 'running' })
   const before = requests.length
   mock.timers.runAll()
   assert.deepEqual([requests[before - 1].url, requests.slice(before), stored.get(KEY)], ['/feedback_runs/8', [], '8'])
-  // The first run's answer comes too late to be shown.
-  requests.find(({ url }) => url === '/feedback_runs/7').resolve({ status: 200, ok: true, json: async () => ({ id: 7, status: 'failed', error: 'Old.' }) })
-  await settled()
-  assert.equal(page.message(), 'Cursor is building your pull request…')
 })
+
+for (const [status, answer] of [[200, { id: 7, status: 'failed', error: 'Old.' }], [404, {}]]) {
+  test(`a ${status} for the first run that comes too late changes nothing`, async () => {
+    const page = open()
+    page.record(recording())
+    await page.answer(201, { id: 7, status: 'running' })
+    page.record(recording('two'))
+    await page.answer(201, { id: 8, status: 'running' })
+    requests.find(({ url }) => url === '/feedback_runs/7').resolve({ status, ok: status === 200, json: async () => answer })
+    await settled()
+    assert.deepEqual([page.message(), stored.get(KEY)], ['Cursor is building your pull request…', '8'])
+  })
+}
 
 test('the status of an earlier run comes back after a reload', async () => {
   stored.set(KEY, '7')
