@@ -280,6 +280,21 @@ test('a reader\'s place is shared, and their editing caret is not', () => {
   assert.equal(page.count(), 1)
 })
 
+test('a place goes on being shared after a move, and after leaving in the middle of one', () => {
+  const page = read()
+  page.point(5)
+  runFrame()
+  page.point(11)
+  runFrame()
+  assert.deepEqual([page.shared(), page.count()], [11, 2])
+
+  page.point(5)
+  page.dom.dispatchEvent(new Event('pointerleave'))
+  page.point(11)
+  runFrame()
+  assert.equal(page.shared(), 11)
+})
+
 test('scrolling with a finger, or pointing beside the text, shares nothing new', () => {
   const page = read()
   page.point(5, { pointerType: 'touch' })
