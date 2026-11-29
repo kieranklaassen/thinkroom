@@ -32,7 +32,8 @@ class DocumentTitleTest < ActiveSupport::TestCase
   end
 
   test "reads a Markdown title from its heading alone" do
-    content = "Lead\n\n> # **First** [title](https://example.com) & `code`\n\n#{"More *words*.\n\n" * 500}# Later"
+    no_end_tags = "a  \nb\n\n---\n\n![image](a.png)\n\n- [ ] task\n\n"
+    content = "Lead\n\n> # **First** [title](https://example.com) & `code`\n\n#{no_end_tags}#{"More *words*.\n\n" * 500}# Later"
     expected = DocumentTitle.in(DocumentPlainText.fragment(format: "markdown", content:))
 
     title, parsed = parsed_bytes { DocumentTitle.call(format: "markdown", content:) }
