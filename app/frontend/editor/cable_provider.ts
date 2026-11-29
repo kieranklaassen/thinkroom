@@ -352,20 +352,10 @@ export class CableProvider {
         this.handleSync(data)
         break
       case 'ack':
-        if (!this.outbox.awaitsReceipt(data.seq)) break
-        this.outbox.settleInFlight()
-        this.settleSeedClaim()
-        this.outbox.flush()
+        this.handleAck(data)
         break
       case 'nack':
-        if (!this.outbox.awaitsReceipt(data.seq)) break
-        if (data.reason === 'retryable') {
-          this.outbox.retryLater()
-        } else {
-          console.warn('CableProvider: server rejected update', data.reason)
-          this.outbox.settleInFlight()
-          this.outbox.flush()
-        }
+        this.handleNack(data)
         break
       case 'update':
       case 'sync-reply':
@@ -378,65 +368,116 @@ export class CableProvider {
         if (typeof data.client_id === 'number') this.presence.dropPeer(data.client_id)
         break
       case 'write-denied':
-        if (this.seedClaim !== null && (data.stale || data.reason === 'stale')) {
-          this.discardLocalSeed()
-          break
-        }
-        this.outbox.clear()
-        // Distinguish "this link is locked" from "your local doc predates an
-        // owner CLI replacement" (Document#content_generation mismatch) —
-        // each needs a different client recovery action (see show.tsx).
-        this.emit(data.stale || data.reason === 'stale' ? 'stale' : 'write-denied')
+        this.handleWriteDenied(data)
         break
     }
   }
 
-  private handleSync(data: SyncMessage): void {
-    const answersSeedRequest = this.seedWait.takeRequest()
-    // A reconnect handshake reporting a different generation means an
-    // owner CLI replacement (Document#replace_content!) reset this
-    // document while this client was disconnected — it missed both the
-    // content_reset broadcast and the merge-time rejection. Its local
-    // doc is stale: adopting the new generation and flushing queued edits
-    // would upload pre-replacement state tagged with the current
-    // generation, resurrecting content the replacement wiped. Discard the
-    // session instead: same recovery action as a rejected stale frame.
-    if (
-      this.generation !== null &&
-      typeof data.generation === 'number' &&
-      data.generation !== this.generation
-    ) {
-      // Post-replacement the seed is pending again, so this handshake
-      // may have granted it to us — hand it back so the page load that
-      // replaces this discarded session can claim and apply the new
-      // template instead of everyone waiting out SEED_CLAIM_TIMEOUT.
-      if (data.seed) this.send({ type: 'seed-decline' })
-      this.seedWait.stop()
-      this.outbox.clear()
-      this.emit('stale')
+  private handleAck(data: SyncMessage): void {
+    if (!this.outbox.awaitsReceipt(data.seq)) return
+    this.outbox.settleInFlight()
+    this.settleSeedClaim()
+    this.outbox.flush()
+  }
+
+  private handleNack(data: SyncMessage): void {
+    if (!this.outbox.awaitsReceipt(data.seq)) return
+    if (data.reason === 'retryable') {
+      this.outbox.retryLater()
+    } else {
+      console.warn('CableProvider: server rejected update', data.reason)
+      this.outbox.settleInFlight()
+      this.outbox.flush()
+    }
+  }
+
+  private handleWriteDenied(data: SyncMessage): void {
+    const stale = data.stale || data.reason === 'stale'
+    if (this.seedClaim !== null && stale) {
+      this.discardLocalSeed()
       return
     }
-    if (this.seedClaim !== null && data.sv) {
-      const stateVector = Y.decodeStateVector(fromBase64(data.sv))
-      if (stateVector.size > 0 && !this.serverHoldsOwnSeed(stateVector)) {
-        this.discardLocalSeed()
-        return
-      }
-      if (stateVector.size > 0) this.settleSeedClaim()
+    this.outbox.clear()
+    // Distinguish "this link is locked" from "your local doc predates an
+    // owner CLI replacement" (Document#content_generation mismatch) —
+    // each needs a different client recovery action (see show.tsx).
+    this.emit(stale ? 'stale' : 'write-denied')
+  }
+
+  private handleSync(data: SyncMessage): void {
+    const answersSeedRequest = this.seedWait.takeRequest()
+    if (this.isOtherGeneration(data)) {
+      this.refuseOtherGeneration(data)
+      return
     }
+    if (!this.checkOwnSeedClaim(data)) return
     if (this.localSeed) {
-      const hasContent = Boolean(data.update) && !isEmptyUpdate(fromBase64(data.update!))
-      if ((data.seed || data.seed_pending) && !hasContent) this.completeSync()
-      else this.discardLocalSeed()
+      this.resumeLocalSeed(data)
       return
     }
     // A late answer to a seed-request, not a new subscription: the
     // outbox and its sequence are live and must not be reset.
     if (this.synced && answersSeedRequest) {
-      if (data.seed) this.takeOrDeclineSeedClaim(data.seed_claim, this.seedClaim !== null)
-      if (data.update) Y.applyUpdate(this.doc, fromBase64(data.update), this)
+      this.mergeLateAnswer(data)
       return
     }
+    this.adoptSubscription(data)
+    this.handleSeed(data)
+  }
+
+  // A reconnect handshake reporting a different generation means an
+  // owner CLI replacement (Document#replace_content!) reset this
+  // document while this client was disconnected — it missed both the
+  // content_reset broadcast and the merge-time rejection. Its local
+  // doc is stale: adopting the new generation and flushing queued edits
+  // would upload pre-replacement state tagged with the current
+  // generation, resurrecting content the replacement wiped. Discard the
+  // session instead: same recovery action as a rejected stale frame.
+  private isOtherGeneration(data: SyncMessage): boolean {
+    return (
+      this.generation !== null &&
+      typeof data.generation === 'number' &&
+      data.generation !== this.generation
+    )
+  }
+
+  private refuseOtherGeneration(data: SyncMessage): void {
+    // Post-replacement the seed is pending again, so this handshake
+    // may have granted it to us — hand it back so the page load that
+    // replaces this discarded session can claim and apply the new
+    // template instead of everyone waiting out SEED_CLAIM_TIMEOUT.
+    if (data.seed) this.send({ type: 'seed-decline' })
+    this.seedWait.stop()
+    this.outbox.clear()
+    this.emit('stale')
+  }
+
+  /** Settles or discards this client's unsettled seed by what the server
+   *  holds. False when the seed was discarded and the handshake is over. */
+  private checkOwnSeedClaim(data: SyncMessage): boolean {
+    if (this.seedClaim === null || !data.sv) return true
+    const stateVector = Y.decodeStateVector(fromBase64(data.sv))
+    if (stateVector.size === 0) return true
+    if (!this.serverHoldsOwnSeed(stateVector)) {
+      this.discardLocalSeed()
+      return false
+    }
+    this.settleSeedClaim()
+    return true
+  }
+
+  private resumeLocalSeed(data: SyncMessage): void {
+    const hasContent = Boolean(data.update) && !isEmptyUpdate(fromBase64(data.update!))
+    if ((data.seed || data.seed_pending) && !hasContent) this.completeSync()
+    else this.discardLocalSeed()
+  }
+
+  private mergeLateAnswer(data: SyncMessage): void {
+    if (data.seed) this.takeOrDeclineSeedClaim(data.seed_claim, this.seedClaim !== null)
+    if (data.update) Y.applyUpdate(this.doc, fromBase64(data.update), this)
+  }
+
+  private adoptSubscription(data: SyncMessage): void {
     // Still synced means a half-open socket was replaced without
     // `disconnected`. Numbering continues then, so a receipt for the old
     // send cannot settle the new one.
@@ -451,14 +492,15 @@ export class CableProvider {
     this.outbox.suspend()
     this.outbox.resetBackoff()
     if (typeof data.generation === 'number') this.generation = data.generation
+  }
+
+  // Runs after the server's state was applied: whether the local doc is empty
+  // decides what becomes of the seed.
+  private handleSeed(data: SyncMessage): void {
     const seedContent = data.seed_content
     const localDocEmpty = this.doc.store.clients.size === 0
     if (data.seed && !this.canWrite && localDocEmpty) {
-      // Only a writer is granted the claim. This session cannot use it, so
-      // it goes back for the one the page opens with its current access.
-      this.send({ type: 'seed-decline' })
-      this.seedWait.start()
-      this.emit('access-changed')
+      this.returnUnusableGrant()
       return
     }
     if (data.seed && this.canWrite) {
@@ -470,27 +512,43 @@ export class CableProvider {
     // An unshared seed is safe to show only where it can never be sent.
     const showLocally = Boolean(data.seed_pending) && !this.canWrite
     if ((data.seed || showLocally) && seedContent && localDocEmpty) {
-      this.localSeed = !this.canWrite
-      // No one listens to 'seed' by design: the editor reads
-      // provider.seedContent directly inside its bind step, which runs
-      // on the 'synced' emit below — this assignment is ordered before
-      // it on purpose. Handling the seed in a 'seed' listener instead
-      // would double-apply the template.
-      this.seedContent = seedContent
-      this.seedFormat = data.content_format ?? 'markdown'
-      this.seedAuthorKind = data.seed_author_kind ?? null
-      this.seedAuthorName = data.seed_author_name ?? null
-      this.emit('seed')
+      this.offerSeed(data, seedContent)
     } else if (data.seed_pending && localDocEmpty) {
-      // Binding the editor now would replace the painted body with an
-      // empty document.
-      this.seedWait.start()
-      // A pending handshake carries the seed only for those who cannot write.
-      const serverAllowsWrites = !seedContent
-      if (this.canWrite !== serverAllowsWrites) this.emit('access-changed')
+      this.awaitSeed(seedContent)
       return
     }
     this.completeSync()
+  }
+
+  private returnUnusableGrant(): void {
+    // Only a writer is granted the claim. This session cannot use it, so
+    // it goes back for the one the page opens with its current access.
+    this.send({ type: 'seed-decline' })
+    this.seedWait.start()
+    this.emit('access-changed')
+  }
+
+  private offerSeed(data: SyncMessage, seedContent: string): void {
+    this.localSeed = !this.canWrite
+    // No one listens to 'seed' by design: the editor reads
+    // provider.seedContent directly inside its bind step, which runs
+    // on the 'synced' emit that follows — this assignment is ordered before
+    // it on purpose. Handling the seed in a 'seed' listener instead
+    // would double-apply the template.
+    this.seedContent = seedContent
+    this.seedFormat = data.content_format ?? 'markdown'
+    this.seedAuthorKind = data.seed_author_kind ?? null
+    this.seedAuthorName = data.seed_author_name ?? null
+    this.emit('seed')
+  }
+
+  private awaitSeed(seedContent: string | undefined): void {
+    // Binding the editor now would replace the painted body with an
+    // empty document.
+    this.seedWait.start()
+    // A pending handshake carries the seed only for those who cannot write.
+    const serverAllowsWrites = !seedContent
+    if (this.canWrite !== serverAllowsWrites) this.emit('access-changed')
   }
 
   private handlePeerUpdate(data: SyncMessage): void {
