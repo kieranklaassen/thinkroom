@@ -48,7 +48,7 @@ One 441-line file holds caching, block counting, the render steps, a DOM walk, a
 - KTD1. **`DocumentPreviewHtml` keeps the cache, the constants and the render steps** (session-settled: user-directed — chosen over moving the render steps out: the sanitizer call must stay where it is). Constants a part uses stay reachable under their current names.
 - KTD2. **Parts with no state are modules, not objects.** Mermaid, sketches, image dimensions and block counting take what they need as arguments, so the split adds no allocation (R3). Only the DOM pass holds state, as now.
 - KTD3. **Mermaid is one part.** Marking fences, the source hash, the block-count pairing and the loading figure change together, because all of them mirror `app/frontend/editor/mermaid.ts`. `mermaid_source_hash` stays callable on the class.
-- KTD4. **The DOM pass keeps one order and one walk.** Its loop handles text and elements; a second method handles one element and answers which node comes next, replacing four repeated step-and-skip exits.
+- KTD4. **The DOM pass keeps one order and one walk.** Figures and code blocks get a method each, which removes the four repeated step-and-skip exits. The choice by element stays inside the loop: a method per element was measured and slowed the pass by 5 to 13% (R3).
 - KTD5. **Parts are private constants**, as `Transformer` is today. Zeitwerk loads them from `app/services/document_preview_html/`.
 - KTD6. **A runner outside the repository compares old and new** (session-settled: user-directed — chosen over existing tests only: a refactor needs the same output shown, not assumed).
 
