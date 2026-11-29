@@ -36,8 +36,8 @@ globalThis.window ??= {
   removeEventListener(event, handler) {
     windowListeners.get(event)?.delete(handler)
   },
-  dispatchEvent(event) {
-    windowListeners.get(event)?.forEach((handler) => handler())
+  dispatchEvent(event, payload) {
+    windowListeners.get(event)?.forEach((handler) => handler(payload))
   },
 }
 globalThis.document ??= {
@@ -232,6 +232,74 @@ test('retryable NACK merges inFlight back ahead of queued edits and retries with
   h.receive({ type: 'ack', seq: 2 })
 })
 
+test('a refusal of another update leaves the one in flight waiting for its own answer', (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const h = createHarness(t)
+  h.receive(emptySyncFrame(0))
+  h.doc.getText('t').insert(0, 'first')
+  h.doc.getText('t').insert(5, ' second')
+
+  for (const reason of ['invalid', 'retryable']) h.receive({ type: 'nack', seq: 99, reason })
+  assert.equal(h.sentUpdates().length, 1)
+  h.receive({ type: 'ack', seq: 1 })
+  assert.equal(h.sentUpdates().length, 2)
+  h.receive({ type: 'ack', seq: 2 })
+})
+
+test('a broken frame from a peer does not stop later edits from arriving', (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const h = createHarness(t)
+  h.receive(emptySyncFrame(0))
+  const peer = new Y.Doc()
+  peer.getText('t').insert(0, 'from a peer')
+
+  for (const type of ['update', 'awareness']) {
+    assert.doesNotThrow(() => h.receive({ type, update: toBase64(new Uint8Array([255, 255, 255])) }))
+  }
+  h.receive({ type: 'update', update: toBase64(Y.encodeStateAsUpdate(peer)) })
+  assert.equal(h.doc.getText('t').toString(), 'from a peer')
+})
+
+test('a document deleted while offline is reported, and the offline edits are dropped', (t) => {
+  const h = createHarness(t)
+  h.receive(emptySyncFrame(0))
+  let rejected = 0
+  h.provider.on('rejected', () => { rejected += 1 })
+
+  h.disconnect()
+  h.doc.getText('t').insert(0, 'typed offline')
+  h.reject()
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }))
+  h.provider.persistCurrentState()
+  assert.deepEqual([rejected, fetch.mock.callCount()], [1, 0])
+})
+
+test('one failing listener does not keep the others from hearing the document is live', (t) => {
+  t.mock.method(console, 'error', () => {})
+  const h = createHarness(t)
+  let heard = false
+  h.provider.on('synced', () => { throw new Error('editor was destroyed') })
+  h.provider.on('synced', () => { heard = true })
+
+  h.receive(emptySyncFrame(0))
+  assert.equal(heard, true)
+})
+
+test('peers leave the page when the connection drops, and this writer stays', (t) => {
+  const h = createHarness(t)
+  h.receive(emptySyncFrame(0))
+  h.provider.awareness.setLocalState({ user: { name: 'Ada' } })
+  const peer = createHarness(t)
+  peer.provider.awareness.setLocalState({ user: { name: 'Grace' } })
+  peer.receive(emptySyncFrame(0))
+  h.receive(peer.sent.find(({ type }) => type === 'awareness'))
+  const names = () => [...h.provider.awareness.getStates().values()].map(({ user }) => user.name).sort()
+  assert.deepEqual(names(), ['Ada', 'Grace'])
+
+  h.disconnect()
+  assert.deepEqual(names(), ['Ada'])
+})
+
 test('ACK timeout requeues inFlight ahead of queued edits and retries', async (t) => {
   const h = createHarness(t, { ackTimeoutMs: 40, retryBaseMs: 20, retryMaxMs: 200 })
   h.receive(emptySyncFrame(0))
@@ -368,7 +436,7 @@ function contentUpdate(text = 'body') {
 
 function recordEvents(h) {
   const events = []
-  for (const event of ['synced', 'stale']) h.provider.on(event, () => events.push(event))
+  for (const event of ['synced', 'stale', 'access-changed']) h.provider.on(event, () => events.push(event))
   return events
 }
 
@@ -414,6 +482,63 @@ test('a waiting writer retries the claim until it is granted, then stops', async
   assert.equal(requests(), settled)
 })
 
+test('a waiting writer whose access narrowed while it was offline reports it on reconnect', (t) => {
+  const h = createHarness(t)
+  const events = recordEvents(h)
+  h.receive(pendingSyncFrame())
+  h.disconnect()
+  h.receive(pendingSyncFrame({ seed_content: '# Template' }))
+  assert.deepEqual(events, ['access-changed'])
+  assert.equal(h.provider.seedContent, null, 'the template is for a session that cannot send it')
+})
+
+test('a waiting reader whose access widened while it was offline reports it on reconnect', (t) => {
+  const h = createHarness(t, { canWrite: false })
+  const events = recordEvents(h)
+  h.disconnect()
+  h.receive(pendingSyncFrame())
+  assert.deepEqual(events, ['access-changed'])
+})
+
+test('a waiting reader granted the seed hands the claim back once and reports its access', async (t) => {
+  const h = createHarness(t, { canWrite: false, seedRetryMs: 10 })
+  const events = recordEvents(h)
+  const types = () => h.sent.map((frame) => frame.type)
+  h.receive({ ...emptySyncFrame(1), seed: true, seed_content: '# Template', seed_claim: 'claim-a' })
+  assert.deepEqual(events, ['access-changed'])
+  assert.deepEqual(types(), ['seed-decline'])
+  assert.equal(h.provider.seedContent, null)
+  assert.equal(h.provider.seedClaim, null)
+  await pause(60)
+  h.provider.destroy()
+  assert.deepEqual(types(), ['seed-decline'], 'no second decline could reach a claim taken since')
+})
+
+test('a reader that handed a claim back still goes live on content from another writer', (t) => {
+  const h = createHarness(t, { canWrite: false })
+  const events = recordEvents(h)
+  h.receive({ ...emptySyncFrame(1), seed: true, seed_content: '# Template', seed_claim: 'claim-a' })
+  h.receive({ type: 'update', update: contentUpdate(), cid: 'peer' })
+  assert.deepEqual(events, ['access-changed', 'synced'])
+  assert.equal(h.doc.getText('t').toString(), 'body')
+})
+
+test('a reconnect with unchanged access or with local content does not report an access change', (t) => {
+  const waiting = createHarness(t)
+  const holding = createHarness(t)
+  const events = [recordEvents(waiting), recordEvents(holding)]
+  waiting.receive(pendingSyncFrame())
+  waiting.disconnect()
+  waiting.receive(pendingSyncFrame())
+
+  holding.doc.getText('t').insert(0, 'typed')
+  holding.receive(pendingSyncFrame())
+  holding.disconnect()
+  holding.receive(pendingSyncFrame({ seed_content: '# Template' }))
+  assert.deepEqual(events, [[], ['synced', 'synced']])
+  assert.equal(holding.doc.getText('t').toString(), 'typed')
+})
+
 test('a waiting writer stops retrying when disconnected', async (t) => {
   const h = createHarness(t, { seedRetryMs: 10 })
   h.receive(pendingSyncFrame())
@@ -457,7 +582,7 @@ test('a reader shows the seed locally and reloads instead of merging real state 
 test('a reader whose local seed was superseded while offline reloads on reconnect', (t) => {
   const h = createHarness(t, { canWrite: false })
   const events = recordEvents(h)
-  h.receive({ ...emptySyncFrame(1), seed: true, seed_content: '# Template' })
+  h.receive(pendingSyncFrame({ seed_content: '# Template' }))
   h.doc.getText('t').insert(0, 'Template')
   h.disconnect()
   h.receive({ ...emptySyncFrame(1), update: contentUpdate() })
@@ -812,9 +937,9 @@ function stubLimitedFetch(t) {
   const originalWarn = console.warn
   const warnings = []
   console.warn = (...args) => warnings.push(args)
-  globalThis.fetch = (_url, init) => {
+  globalThis.fetch = (url, init) => {
     const bytes = new TextEncoder().encode(init.body).byteLength
-    const call = { bytes, keepalive: init.keepalive === true, body: JSON.parse(init.body), refused: false }
+    const call = { url, bytes, keepalive: init.keepalive === true, body: JSON.parse(init.body), refused: false }
     calls.push(call)
     if (call.keepalive && inFlight + bytes > KEEPALIVE_LIMIT) {
       call.refused = true
@@ -1009,4 +1134,334 @@ test('an edit typed during a save that was refused goes out with everything stil
     h.provider.persistCurrentState()
     assert.equal(savedText(calls[1]), h.doc.getText('t').toString())
   }
+})
+
+test('pagehide alone flushes unacked in-flight and queued edits', (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.doc.getText('t').insert(0, 'in-flight-')
+  h.doc.getText('t').insert(10, 'queued')
+
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/d/demo-slug/sync_update')
+  assert.equal(calls[0].keepalive, true)
+  assert.equal(savedText(calls[0]), 'in-flight-queued')
+})
+
+test('beforeunload followed by pagehide with no new edits sends one save and counts keepalive once', (t) => {
+  const { calls } = stubLimitedFetch(t)
+  editedHarness(t, 25_000)
+
+  window.dispatchEvent('beforeunload')
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].keepalive, true)
+  assert.equal(calls[0].refused, false)
+  assert.equal(savedText(calls[0]).length, 25_000)
+
+  editedHarness(t, 20_000).provider.persistCurrentState()
+  assert.equal(calls[1].keepalive, true, 'pagehide must not double-count keepalive bytes')
+  assert.equal(calls[1].refused, false)
+})
+
+test('an edit made between beforeunload and pagehide is flushed on pagehide', (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.doc.getText('t').insert(0, 'before-')
+
+  window.dispatchEvent('beforeunload')
+  assert.equal(calls.length, 1)
+  assert.equal(savedText(calls[0]), 'before-')
+
+  h.doc.getText('t').insert(7, 'after')
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].keepalive, true)
+  assert.equal(savedText(calls[1]), 'before-after')
+})
+
+test('pagehide flushes remaining unacked edits after a failed or partial beforeunload save', async (t) => {
+  for (const settle of [(call) => call.fail(), (call) => call.respond(423)]) {
+    const { calls } = stubLimitedFetch(t)
+    const h = createHarness(t, { ackTimeoutMs: 5000 })
+    h.receive(emptySyncFrame(1))
+    h.doc.getText('t').insert(0, 'retry-me')
+
+    window.dispatchEvent('beforeunload')
+    assert.equal(calls.length, 1)
+    await settle(calls[0])
+
+    window.dispatchEvent('pagehide')
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].keepalive, true)
+    assert.equal(savedText(calls[1]), 'retry-me')
+    h.provider.destroy()
+  }
+
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.doc.getText('t').insert(0, 'settled')
+
+  window.dispatchEvent('beforeunload')
+  h.doc.getText('t').insert(0, 'remaining-')
+  await calls[0].respond(204)
+
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].keepalive, true)
+  assert.equal(savedText(calls[0]), 'settled')
+  assert.equal(savedByAll(calls), 'remaining-settled')
+})
+
+test('destroy removes the pagehide listener so later pagehide events do not flush again', async (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.doc.getText('t').insert(0, 'once')
+
+  h.provider.destroy()
+  assert.equal(calls.length, 1)
+  await calls[0].fail()
+
+  window.dispatchEvent('pagehide')
+  window.dispatchEvent('beforeunload')
+  assert.equal(calls.length, 1)
+})
+
+test('pagehide upgrades an in-flight non-keepalive save once budget frees up, without duplicating >64 KiB saves', async (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = editedHarness(t, 30_000)
+
+  // Save 1 holds ~40 KiB of the 64 KiB keepalive budget.
+  h.provider.persistCurrentState()
+  // Save 2 carries the new edit with keepalive: false because budget is full.
+  h.doc.getText('t').insert(0, 'later-')
+  h.provider.persistCurrentState()
+  assert.deepEqual(
+    calls.map((call) => call.keepalive),
+    [true, false],
+  )
+
+  // Save 1 settles, freeing keepalive room while Save 2 (keepalive: false) is still in flight.
+  await calls[0].respond(204)
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].keepalive, true)
+  assert.equal(savedByAll([calls[0], calls[2]]), h.doc.getText('t').toString())
+  h.provider.destroy()
+
+  // A >64 KiB edit cannot fit keepalive, so beforeunload + pagehide still sends only one request.
+  const large = stubLimitedFetch(t)
+  editedHarness(t, 100_000)
+  window.dispatchEvent('beforeunload')
+  window.dispatchEvent('pagehide')
+  assert.equal(large.calls.length, 1)
+  assert.equal(large.calls[0].keepalive, false)
+})
+
+test('overlapping saves hold unload deduplication until the last save carrying a part settles', async (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.doc.getText('t').insert(0, 'overlap')
+
+  h.provider.persistCurrentState()
+  h.provider.persistCurrentState()
+  assert.equal(calls.length, 2)
+
+  // First save fails while second keepalive save is still in flight: pagehide must not resend yet.
+  await calls[0].fail()
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 2)
+
+  // Once the second save also fails, pagehide flushes the still-unacked edit.
+  await calls[1].fail()
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].keepalive, true)
+  assert.equal(savedText(calls[2]), 'overlap')
+})
+
+test('small edit deduplicates beforeunload followed by pagehide without approaching the keepalive limit', (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.doc.getText('t').insert(0, 'small edit')
+
+  window.dispatchEvent('beforeunload')
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].keepalive, true)
+  assert.equal(savedText(calls[0]), 'small edit')
+})
+
+test('pagehide upgrades to keepalive after an overlapping keepalive save fails while a non-keepalive save stays in flight', async (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = editedHarness(t, 30_000)
+
+  // Save 1 uses keepalive (~40 KiB); Save 2 carries the same part with keepalive: false.
+  h.provider.persistCurrentState()
+  h.provider.persistCurrentState()
+  assert.deepEqual(
+    calls.map((call) => call.keepalive),
+    [true, false],
+  )
+
+  // Save 1 fails and frees keepalive room while non-keepalive Save 2 still holds the part.
+  await calls[0].fail()
+  window.dispatchEvent('pagehide')
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].keepalive, true)
+  assert.equal(savedText(calls[2]).length, 30_000)
+})
+
+test('bfcache pagehide with persisted: true flushes edits while keeping local awareness active after restore', (t) => {
+  const { calls } = stubLimitedFetch(t)
+  const h = createHarness(t, { ackTimeoutMs: 5000 })
+  h.receive(emptySyncFrame(1))
+  h.provider.awareness.setLocalStateField('user', { name: 'Ada' })
+  h.doc.getText('t').insert(0, 'bfcache-edit')
+
+  window.dispatchEvent('pagehide', { persisted: true })
+  assert.equal(calls.length, 1)
+  assert.equal(savedText(calls[0]), 'bfcache-edit')
+  assert.deepEqual(h.provider.awareness.getLocalState(), { user: { name: 'Ada' } })
+
+  // Simulate bfcache restore: reconnect handshake broadcasts local awareness and later field updates apply.
+  const awarenessFramesBefore = h.sent.filter((frame) => frame.type === 'awareness').length
+  h.disconnect()
+  h.receive(emptySyncFrame(1))
+  h.provider.awareness.setLocalStateField('cursor', { anchor: 3 })
+  assert.deepEqual(h.provider.awareness.getLocalState(), {
+    user: { name: 'Ada' },
+    cursor: { anchor: 3 },
+  })
+  assert.ok(
+    h.sent.filter((frame) => frame.type === 'awareness').length > awarenessFramesBefore,
+    'reconnected session should broadcast restored local awareness',
+  )
+})
+
+const LIMIT_BYTES = 2 * 1024 * 1024
+// One character, three encoded bytes: under the limit by characters only.
+const OVERSIZED_TEXT = '漢'.repeat(LIMIT_BYTES / 3 + 1)
+
+function stubFetch(t, fetch) {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+}
+
+function unsavedEditHarness(t) {
+  const h = createHarness(t)
+  h.notified = 0
+  h.provider.on('unsaved-edit', () => (h.notified += 1))
+  h.receive(emptySyncFrame(1))
+  return h
+}
+
+const isNoChange = (update) => Y.decodeUpdate(update).structs.length === 0
+
+const serverText = (frames) => {
+  const server = new Y.Doc()
+  for (const frame of frames) Y.applyUpdate(server, fromBase64(frame.update))
+  return server.getText('t').toString()
+}
+
+test('an edit too large to save is reported once and never sent, nor is anything after it', async (t) => {
+  const bodies = []
+  stubFetch(t, async (_url, init) => {
+    bodies.push(JSON.parse(init.body))
+    return { ok: true }
+  })
+  const h = unsavedEditHarness(t)
+  const text = h.doc.getText('t')
+
+  text.insert(0, OVERSIZED_TEXT)
+  assert.equal(h.provider.unsavedEdit, true)
+  assert.equal(h.notified, 1)
+
+  text.insert(0, 'later')
+  text.delete(0, text.length)
+  assert.equal(h.notified, 1)
+  assert.equal(h.provider.unsavedEdit, true, 'removing the text does not make later edits savable')
+
+  h.disconnect()
+  h.receive(emptySyncFrame(1))
+  h.provider.persistCurrentState(snapshotOf(10))
+  h.provider.handleUnload()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual(h.sentUpdates(), [])
+  assert.ok(bodies.every((body) => isNoChange(fromBase64(body.update))))
+})
+
+test('edits made before one too large to save are still saved', (t) => {
+  const h = unsavedEditHarness(t)
+  const text = h.doc.getText('t')
+  text.insert(0, 'a')
+  text.insert(1, 'b')
+  text.insert(2, OVERSIZED_TEXT)
+  h.receive({ type: 'ack', seq: 1 })
+  h.receive({ type: 'ack', seq: 2 })
+
+  assert.equal(h.sentUpdates().length, 2)
+  assert.equal(serverText(h.sentUpdates()), 'ab')
+  assert.equal(h.provider.unsavedEdit, true)
+})
+
+test('an edit of exactly the limit is sent, and one byte more is not', (t) => {
+  const sizeOf = (length) => {
+    const doc = new Y.Doc()
+    doc.clientID = 1
+    doc.getText('t').insert(0, 'x'.repeat(length))
+    return Y.encodeStateAsUpdate(doc).length
+  }
+  const exact = LIMIT_BYTES - (sizeOf(LIMIT_BYTES - 100) - (LIMIT_BYTES - 100))
+  for (const [length, unsaved] of [[exact, false], [exact + 1, true]]) {
+    const h = unsavedEditHarness(t)
+    h.doc.clientID = 1
+    h.doc.getText('t').insert(0, 'x'.repeat(length))
+    assert.equal(h.provider.unsavedEdit, unsaved)
+    assert.equal(h.sentUpdates().length, unsaved ? 0 : 1)
+    if (!unsaved) assert.equal(fromBase64(h.sentUpdates()[0].update).length, LIMIT_BYTES)
+  }
+})
+
+test('edits that only together pass the limit are sent in separate frames', (t) => {
+  const h = createHarness(t)
+  const text = h.doc.getText('t')
+  for (const letter of ['a', 'b', 'c']) text.insert(text.length, letter.repeat(900_000))
+  h.receive(emptySyncFrame(1))
+  h.receive({ type: 'ack', seq: 1 })
+  h.receive({ type: 'ack', seq: 2 })
+
+  const frames = h.sentUpdates()
+  assert.equal(frames.length, 2)
+  assert.ok(frames.every((frame) => fromBase64(frame.update).length <= LIMIT_BYTES))
+  assert.equal(serverText(frames), text.toString())
+  assert.equal(h.provider.unsavedEdit, false)
+})
+
+test('an HTTP save carries only the waiting edits that fit, and the rest follow', async (t) => {
+  const bodies = []
+  stubFetch(t, async (_url, init) => {
+    bodies.push(JSON.parse(init.body))
+    return { ok: true }
+  })
+  const h = createHarness(t)
+  const text = h.doc.getText('t')
+  for (const letter of ['a', 'b', 'c']) text.insert(text.length, letter.repeat(900_000))
+  h.provider.persistCurrentState()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  h.receive(emptySyncFrame(1))
+
+  assert.equal(bodies.length, 1)
+  assert.ok(fromBase64(bodies[0].update).length <= LIMIT_BYTES)
+  assert.equal(serverText([...bodies, ...h.sentUpdates()]), text.toString())
 })

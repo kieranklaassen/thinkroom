@@ -77,6 +77,16 @@ class AgentApiCostTest < ActionDispatch::IntegrationTest
     assert_equal "Keep this text.", response.parsed_body["plain_text"]
   end
 
+  test "a document write starts no CSS search, which runs once for every top-level block" do
+    [ [ "markdown", MARKDOWN ], [ "html", "<h1>T</h1><p>One <img></p>" ] ].each do |format, content|
+      searches = count_calls(Nokogiri::CSS, :xpath_for) do
+        post api_docs_path, params: { format:, content: }, headers: @headers, as: :json
+      end
+      assert_response :created
+      assert_equal 0, searches, format
+    end
+  end
+
   test "a document's text follows its content" do
     document = Document.create!(title: "T", seed_content: "one")
     assert_equal "one", document.plain_text
@@ -138,6 +148,21 @@ class AgentApiCostTest < ActionDispatch::IntegrationTest
     assert_equal "rejected", rows[1].reload.status
   ensure
     ActiveSupport::Notifications.unsubscribe(subscriber)
+  end
+
+  test "listing an account's documents reads none of their sources or editor state" do
+    2.times { live_document }
+    queries = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| queries << payload[:sql] }
+    get api_docs_path, headers: @headers
+    ActiveSupport::Notifications.unsubscribe(subscriber)
+
+    assert_response :success
+    assert_equal %w[slug title share_url api_url content_format created_at updated_at],
+                 response.parsed_body["documents"].first.keys
+    reads = queries.grep(/FROM "documents"/)
+    assert_equal 1, reads.size
+    assert_no_match(/"documents"\.\*|yjs_state|content_markdown|seed_markdown|provenance_spans/, reads.first)
   end
 
   test "elements carrying reserved attributes are still stripped or kept by trust" do

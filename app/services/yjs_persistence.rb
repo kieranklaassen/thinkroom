@@ -3,8 +3,10 @@
 # binary updates (commutative, idempotent) into the stored blob and serves the
 # merged state + state vector to joining clients.
 #
-# Cold recovery, archival, checksum verification, and compaction live in
-# YjsRecovery.
+# This class owns the per-document locks and the merge, fold and snapshot
+# writes made under them. Handshake reads live in YjsHandshake, byte decoding in
+# YjsDecoding, and cold recovery, archival, checksum verification, and
+# compaction in YjsRecovery.
 class YjsPersistence
   # Raised when a stored blob fails its checksum or cannot be synced into a
   # fresh doc. Callers holding the document locks heal via
@@ -48,6 +50,8 @@ class YjsPersistence
   MAX_UPDATE_B64_BYTES = (MAX_UPDATE_BYTES * 4 / 3) + 4
 
   class << self
+    include YjsDecoding
+
     # Parse a wire-supplied content_generation into a non-negative Integer, or
     # nil if absent/malformed. Shared by SyncChannel and DocumentsController so
     # both transports enforce identical generation validation.
@@ -103,7 +107,6 @@ class YjsPersistence
         lock_for(document.id).synchronize do
           document.with_lock do
             payload[:lock_wait_ms] = (monotonic_ms - entered_at).round(1)
-            document.reload
             unless document.writable_by?(token, user:)
               payload[:outcome] = "rejected_locked"
               raise Document::EditingLockedError, "This document is read-only."
@@ -148,59 +151,13 @@ class YjsPersistence
     end
 
     # => [full_state_b64, state_vector_b64] for the sync handshake.
-    #
-    # The stored blob is exactly the previous fold's materialized snapshot
-    # and the stored vector its state, so when both columns are present and
-    # no unfolded tail exists the handshake is served from them directly —
-    # no Y::Doc instantiation.
-    # Documents written before yjs_state_vector existed (blob present,
-    # vector nil) fall back to rebuilding; their next merge heals them.
     def state_b64(document)
-      ActiveSupport::Notifications.instrument("state.yjs", document_id: document.id) do |payload|
-        encoded = begin
-          if document.yjs_document_updates.exists?
-            fold_and_encode_handshake(document, payload)
-          else
-            # An empty tail may have been folded since this row was loaded.
-            document.reload
-            encode_handshake(document, payload)
-          end
-        rescue CorruptStateError
-          heal_and_reencode_handshake(document, payload)
-        end
-        # Outcome is assigned last so an exception leaves it unset and the
-        # log subscriber's exception fallback classifies the event as a
-        # failure rather than a success.
-        payload[:outcome] = "ok"
-        encoded
-      end
+      YjsHandshake.state_b64(document)
     end
 
     # => [delta_or_full_b64, state_vector_b64] for a differential sync handshake.
-    #
-    # Computes only the missing Yjs delta relative to the client's state vector
-    # via yrby's `encode_state_as_update(client_sv)`. Falls back cleanly to full
-    # `state_b64(document)` when `client_sv_b64` is absent, oversized, or
-    # invalid, and delegates directly to `state_b64(document)` for the empty
-    # state vector so cold clients keep the zero-Y::Doc column fast path.
     def diff_b64(document, client_sv_b64)
-      client_sv = decode_client_state_vector(client_sv_b64)
-      return state_b64(document) if client_sv.nil? || client_sv == EMPTY_STATE_VECTOR
-
-      ActiveSupport::Notifications.instrument("state.yjs", document_id: document.id) do |payload|
-        encoded = begin
-          if document.yjs_document_updates.exists?
-            fold_and_encode_diff(document, client_sv, payload)
-          else
-            document.reload
-            encode_diff(document, client_sv, payload)
-          end
-        rescue CorruptStateError
-          heal_and_reencode_diff(document, client_sv, payload)
-        end
-        payload[:outcome] = "ok"
-        encoded
-      end
+      YjsHandshake.diff_b64(document, client_sv_b64)
     end
 
     # Persist a derived source/provenance snapshot only when the submitting
@@ -280,7 +237,7 @@ class YjsPersistence
       YjsRecovery.compact!(document)
     end
 
-    # --- Internal collaboration hooks shared with YjsRecovery ---------------
+    # --- Internal collaboration hooks shared with YjsHandshake and YjsRecovery
 
     def with_document_lock(document)
       lock_for(document.id).synchronize do
@@ -417,6 +374,19 @@ class YjsPersistence
       load_ydoc(document)
     end
 
+    def load_ydoc(document)
+      ydoc = Y::Doc.new
+      if document.yjs_state.present?
+        YjsRecovery.verify_checksum!(document)
+        begin
+          ydoc.apply_update(document.yjs_state)
+        rescue StandardError => e
+          raise CorruptStateError, "document #{document.id}: #{e.class}: #{e.message}"
+        end
+      end
+      ydoc
+    end
+
     def blob_loadable?(blob)
       !load_verified_blob(blob).nil?
     end
@@ -468,129 +438,6 @@ class YjsPersistence
       [ decode_state_vector(sv), decode_delete_set(ydoc.encode_state_as_update(sv)) ]
     end
 
-    # Serve a handshake that includes unfolded tail rows: acquire both
-    # locks, fold, and encode from the materialized doc. The doc (not the
-    # columns) is authoritative here so a degraded fold — one that could
-    # not persist — still serves clients the complete state.
-    def fold_and_encode_handshake(document, payload)
-      with_document_lock(document) do
-        ydoc = perform_fold(document)
-        payload[:served_from] = "fold"
-        payload[:blob_bytes] = document.yjs_state&.bytesize || 0
-        encode_ydoc_b64(ydoc)
-      end
-    end
-
-    def load_ydoc(document)
-      ydoc = Y::Doc.new
-      if document.yjs_state.present?
-        YjsRecovery.verify_checksum!(document)
-        begin
-          ydoc.apply_update(document.yjs_state)
-        rescue StandardError => e
-          raise CorruptStateError, "document #{document.id}: #{e.class}: #{e.message}"
-        end
-      end
-      ydoc
-    end
-
-    def encode_ydoc_b64(ydoc)
-      [
-        Base64.strict_encode64(ydoc.compacted_state_update),
-        Base64.strict_encode64(ydoc.encode_state_vector)
-      ]
-    end
-
-    def encode_ydoc_diff_b64(ydoc, client_sv)
-      [
-        Base64.strict_encode64(ydoc.encode_state_as_update(client_sv)),
-        Base64.strict_encode64(ydoc.encode_state_vector)
-      ]
-    rescue Y::Error
-      encode_ydoc_b64(ydoc)
-    end
-
-    def decode_client_state_vector(client_sv_b64)
-      return nil if client_sv_b64.blank? || client_sv_b64.bytesize > MAX_STATE_VECTOR_B64_BYTES
-
-      bytes = decode(client_sv_b64)
-      return nil if bytes.empty? || bytes.bytesize > MAX_STATE_VECTOR_BYTES
-
-      decode_state_vector(bytes)
-      bytes
-    rescue ArgumentError
-      nil
-    end
-
-    def fold_and_encode_diff(document, client_sv, payload)
-      with_document_lock(document) do
-        ydoc = perform_fold(document)
-        payload[:served_from] = "diff_fold"
-        payload[:blob_bytes] = document.yjs_state&.bytesize || 0
-        encode_ydoc_diff_b64(ydoc, client_sv)
-      end
-    end
-
-    def encode_diff(document, client_sv, payload)
-      payload[:blob_bytes] = document.yjs_state&.bytesize || 0
-      if document.yjs_state.blank?
-        payload[:served_from] = "diff_empty"
-        return [
-          Base64.strict_encode64(EMPTY_UPDATE),
-          Base64.strict_encode64(EMPTY_STATE_VECTOR)
-        ]
-      end
-
-      payload[:served_from] = "diff"
-      encode_ydoc_diff_b64(load_ydoc(document), client_sv)
-    end
-
-    def heal_and_reencode_diff(document, client_sv, payload)
-      with_document_lock(document) do
-        begin
-          encode_diff(document, client_sv, payload)
-        rescue CorruptStateError => e
-          YjsRecovery.heal_corrupt_state!(document, e)
-          encode_diff(document, client_sv, payload)
-        end
-      end
-    end
-    def encode_handshake(document, payload)
-      payload[:blob_bytes] = document.yjs_state&.bytesize || 0
-      from_columns = document.yjs_state.present? && document.yjs_state_vector.present?
-      payload[:served_from] = from_columns ? "columns" : "rebuild"
-      if from_columns
-        YjsRecovery.verify_checksum!(document)
-        # Legacy rows carry no checksum yet, so probe loadability before
-        # serving — otherwise a corrupt pre-migration blob would be relayed
-        # verbatim on every join with no heal. The probe cost lasts only
-        # until the row's next merge stamps a checksum.
-        if document.yjs_state_checksum.blank? && !blob_loadable?(document.yjs_state)
-          raise CorruptStateError, "document #{document.id}: stored blob is not loadable"
-        end
-        [
-          Base64.strict_encode64(document.yjs_state),
-          Base64.strict_encode64(document.yjs_state_vector)
-        ]
-      else
-        encode_ydoc_b64(load_ydoc(document))
-      end
-    end
-
-    # The handshake fast path holds no locks, so corruption is healed here:
-    # acquire both, re-check (another thread may have healed first), heal,
-    # and rebuild the handshake from the restored state.
-    def heal_and_reencode_handshake(document, payload)
-      with_document_lock(document) do
-        begin
-          encode_handshake(document, payload)
-        rescue CorruptStateError => e
-          YjsRecovery.heal_corrupt_state!(document, e)
-          encode_handshake(document, payload)
-        end
-      end
-    end
-
     # Stored vector when present; otherwise derive from the blob (legacy rows).
     def server_state_vector(document)
       return document.yjs_state_vector if document.yjs_state_vector.present?
@@ -600,53 +447,6 @@ class YjsPersistence
 
     def decode(base64_update)
       Base64.strict_decode64(base64_update)
-    end
-
-    # Yjs state vectors are lib0 varUint maps of client id => clock. Decode
-    # them directly so the snapshot staleness gate stays zero-Y::Doc on the
-    # fast path and handles multi-client vectors in any entry order.
-    def decode_state_vector(bytes)
-      count, index = decode_var_uint(bytes, 0)
-      count.times.each_with_object({}) do |_entry, clocks|
-        client_id, index = decode_var_uint(bytes, index)
-        clock, index = decode_var_uint(bytes, index)
-        clocks[client_id] = clock
-      end
-    end
-
-    # Decode the delete-set portion of an empty-struct Yjs v1 update
-    # (produced by encode_state_as_update(current_state_vector)) into an
-    # order-independent { client_id => [[clock, len], ...] } map.
-    def decode_delete_set(bytes)
-      struct_clients, index = decode_var_uint(bytes, 0)
-      raise ArgumentError, "unexpected structs in delete-set diff" unless struct_clients.zero?
-
-      client_count, index = decode_var_uint(bytes, index)
-      client_count.times.each_with_object({}) do |_entry, deletes|
-        client_id, index = decode_var_uint(bytes, index)
-        range_count, index = decode_var_uint(bytes, index)
-        deletes[client_id] = range_count.times.map do
-          clock, index = decode_var_uint(bytes, index)
-          length, index = decode_var_uint(bytes, index)
-          [ clock, length ]
-        end
-      end
-    end
-
-    def decode_var_uint(bytes, index)
-      value = 0
-      shift = 0
-      loop do
-        byte = bytes.getbyte(index)
-        raise ArgumentError, "truncated state vector" if byte.nil?
-
-        index += 1
-        value |= (byte & 0x7f) << shift
-        return [ value, index ] if (byte & 0x80).zero?
-
-        shift += 7
-        raise ArgumentError, "invalid state vector" if shift > 63
-      end
     end
 
     def lock_for(document_id)

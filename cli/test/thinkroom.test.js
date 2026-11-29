@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -400,4 +400,80 @@ test('writes require an agent identity and honor THINKROOM_AGENT', async (t) => 
   assert.equal(fromEnv.stdout.trim(), `${server.url}/d/doc1`)
   assert.equal(seen[0].agent, 'Claude')
   assert.equal(fromEnv.stderr, '', 'an explicit THINKROOM_AGENT must not warn')
+})
+
+// Stands in for the program that opens the browser, and records what it is given.
+async function recordingOpener(root) {
+  const bin = path.join(root, 'bin')
+  const log = path.join(root, 'opened')
+  await mkdir(bin)
+  for (const name of ['open', 'xdg-open']) {
+    await writeFile(path.join(bin, name), `#!/bin/sh\nprintf '%s' "$1" > '${log}.tmp' && mv '${log}.tmp' '${log}'\n`, { mode: 0o755 })
+  }
+  // The opener is detached, so it can finish after the command does.
+  const opened = async () => {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      try {
+        const url = await readFile(log, 'utf8')
+        await unlink(log)
+        return url
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
+    throw new Error('the browser was not opened')
+  }
+  return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, opened }
+}
+
+test('open visits the document on the host that was asked for', { skip: process.platform === 'win32' && 'needs a POSIX opener' }, async () => {
+  const root = await temporaryDirectory('open')
+  const configHome = path.join(root, 'config')
+  await mkdir(path.join(configHome, 'thinkroom'), { recursive: true })
+  await writeFile(path.join(configHome, 'thinkroom', 'config.json'), JSON.stringify({ url: 'https://saved.test' }))
+  const opener = await recordingOpener(root)
+  const saved = { ...opener.env, THINKROOM_URL: '' }
+  const named = { ...opener.env, THINKROOM_URL: 'https://env.test/' }
+
+  for (const [args, env, url] of [
+    [['slug123'], saved, 'https://saved.test/d/slug123'],
+    [['slug123'], named, 'https://env.test/d/slug123'],
+    [['slug123', '--url', 'https://flag.test/'], named, 'https://flag.test/d/slug123'],
+    [['https://saved.test/d/slug123/edit?x=1'], saved, 'https://saved.test/d/slug123'],
+    [['https://saved.test/d/a%20b'], saved, 'https://saved.test/d/a%20b'],
+  ]) {
+    const result = await runCli(['open', ...args], { cwd: root, configHome, env })
+    assert.equal(result.code, 0, result.stderr)
+    assert.equal(result.stdout.trim(), url)
+    assert.equal(await opener.opened(), url)
+  }
+})
+
+test('a target that is not a document, or a value that is missing, reaches no server', async (t) => {
+  const root = await temporaryDirectory('targets')
+  const configHome = path.join(root, 'config')
+  const seen = []
+  const server = await startServer((request, response) => {
+    seen.push(request.url)
+    sendJson(response, 200, {})
+  })
+  t.after(() => server.close())
+  const run = (args) => runCli(args, { cwd: root, configHome, env: { THINKROOM_URL: server.url, THINKROOM_AGENT: 'Scout' } })
+
+  for (const [args, message] of [
+    [['show'], /slug or share URL is required/],
+    [['show', '../cli/session'], /Could not find a Thinkroom document slug/],
+    [['update', `${server.url}/notes/1`, '--replaces', 'a', '--with', 'b'], /Could not find a Thinkroom document slug/],
+    [['comment', 'slug123', '--body', '--anchor', 'x'], /Missing value for --body/],
+    [['comment', 'slug123', '-'], /Comment body is required/],
+    [['suggest', 'slug123', '-'], /Suggestion body is required/],
+    [['show', 'slug123', '--url', 'file:///etc'], /must use http or https/],
+    [['archive', 'slug123'], /Unknown command: archive/],
+  ]) {
+    const result = await run(args)
+    assert.equal(result.code, 1, args.join(' '))
+    assert.match(result.stderr, message)
+    assert.equal(result.stdout, '')
+  }
+  assert.deepEqual(seen, [])
 })

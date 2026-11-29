@@ -7,6 +7,11 @@ class SyncChannelTest < ActionCable::Channel::TestCase
     Base64.strict_encode64(ydoc.encode_state_as_update)
   end
 
+  def shared_seed_document(link_access)
+    Document.create!(title: "Shared", seed_markdown: "# Template",
+                     owner_token: "owner", owner_name: "Owner", link_access:)
+  end
+
   def build_sequential_updates
     ydoc = Y::Doc.new
     text = ydoc.get_text("t")
@@ -40,6 +45,14 @@ class SyncChannelTest < ActionCable::Channel::TestCase
       assert_not message.key?("seed_pending")
       assert_not message.key?("seed")
     end
+  end
+
+  # Whole payloads: assert_notification would let extra keys through.
+  def assert_frames_dropped(doc, payloads, frame)
+    dropped = capture_notifications("frame_dropped.yjs") do
+      assert_no_broadcasts(SyncChannel.broadcasting_for(doc)) { perform :receive, frame }
+    end
+    assert_equal payloads, dropped.map(&:payload)
   end
 
   test "subscribing transmits the sync handshake" do
@@ -370,6 +383,94 @@ class SyncChannelTest < ActionCable::Channel::TestCase
         perform :receive, { "type" => "seed-request", "cid" => "reader" }
       end
       assert_equal claimed_at, doc.reload.seed_claimed_at
+    end
+  end
+
+  %w[view comment].each do |access|
+    test "a #{access}-only subscriber receives the seed and leaves the claim for a writer" do
+      doc = shared_seed_document(access)
+
+      subscribe slug: doc.slug
+
+      message = transmissions.last
+      assert_equal "# Template", message["seed_content"]
+      assert_equal "markdown", message["content_format"]
+      assert_equal true, message["seed_pending"]
+      assert_not message.key?("seed")
+      assert_not message.key?("seed_claim")
+      assert_equal "pending", doc.reload.seed_state
+
+      assert_no_difference -> { transmissions.length } do
+        perform :receive, { "type" => "seed-request", "cid" => "reader" }
+      end
+      assert_equal "pending", doc.reload.seed_state
+
+      stub_connection(owner_token: "owner", current_user: nil)
+      subscribe slug: doc.slug
+
+      assert_equal true, transmissions.last["seed"]
+      assert_equal doc.reload.seed_claim_token, transmissions.last["seed_claim"]
+    end
+  end
+
+  test "a signed-in subscriber takes the claim only as the document's owner" do
+    owner, guest = %w[owner guest].map do |name|
+      User.create!(name:, email: "#{name}@example.com", password: CompoundWritingHelpers::PASSWORD)
+    end
+    doc = Document.create!(title: "Account", seed_markdown: "# Template", user: owner,
+                           owner_name: "Owner", link_access: "comment")
+
+    stub_connection(owner_token: "browser", current_user: guest)
+    subscribe slug: doc.slug
+    assert_equal "pending", doc.reload.seed_state
+
+    stub_connection(owner_token: "browser", current_user: owner)
+    subscribe slug: doc.slug
+    assert_equal true, transmissions.last["seed"]
+  end
+
+  test "a subscriber given write access takes the claim with its next seed-request" do
+    doc = shared_seed_document("view")
+    subscribe slug: doc.slug
+    assert_equal "pending", doc.reload.seed_state
+
+    doc.update!(link_access: "edit")
+    perform :receive, { "type" => "seed-request", "cid" => "writer" }
+
+    assert_equal true, transmissions.last["seed"]
+    assert_equal "claimed", doc.reload.seed_state
+  end
+
+  test "seed-request after write access ends takes no claim" do
+    doc = shared_seed_document("edit")
+    assert doc.try_claim_seed
+    subscribe slug: doc.slug
+    assert_equal true, transmissions.last["seed_pending"]
+    doc.update!(link_access: "comment", seed_state: "pending", seed_claimed_at: nil)
+
+    assert_no_difference -> { transmissions.length } do
+      perform :receive, { "type" => "seed-request", "cid" => "reader" }
+    end
+    assert_equal "pending", doc.reload.seed_state
+  end
+
+  test "a claimant who becomes a reader resubscribes to the text without a claim" do
+    doc = shared_seed_document("edit")
+    subscribe slug: doc.slug
+    assert_equal true, transmissions.last["seed"]
+    claimed_at = doc.reload.seed_claimed_at
+    doc.update!(link_access: "view")
+
+    travel Document::SEED_CLAIM_TIMEOUT + 1.second do
+      subscribe slug: doc.slug
+
+      assert_not transmissions.last.key?("seed")
+      assert_equal "# Template", transmissions.last["seed_content"]
+      assert_equal claimed_at, doc.reload.seed_claimed_at
+
+      stub_connection(owner_token: "owner", current_user: nil)
+      subscribe slug: doc.slug
+      assert_equal true, transmissions.last["seed"]
     end
   end
 
@@ -774,6 +875,74 @@ class SyncChannelTest < ActionCable::Channel::TestCase
     assert_not doc.reload.yjs_document_updates.exists?
   end
 
+  test "dropped update frames report exactly the document and the outcome" do
+    doc = Document.create!(title: "DroppedUpdates")
+    subscribe slug: doc.slug
+    sent_before = transmissions.length
+
+    %w[update sync-reply].each do |type|
+      {
+        "!" * (YjsPersistence::MAX_UPDATE_B64_BYTES + 1) => "dropped_oversized",
+        "not!!base64!!" => "dropped_malformed",
+        Base64.strict_encode64("x" * (YjsPersistence::MAX_UPDATE_BYTES + 1)) => "dropped_oversized"
+      }.each do |update, outcome|
+        assert_frames_dropped(doc, [ { document_id: doc.id, outcome: } ],
+          "type" => type, "update" => update, "cid" => "x", "seq" => 1, "generation" => doc.content_generation)
+      end
+    end
+
+    assert_not doc.reload.yjs_document_updates.exists?
+    assert_equal sent_before, transmissions.length, "a dropped frame gets no answer"
+  end
+
+  test "dropped awareness frames report the outcome and the size that was refused" do
+    doc = Document.create!(title: "DroppedAwareness")
+    subscribe slug: doc.slug, cid: "peer"
+
+    encoded_limit = YjsAwarenessCache::MAX_AWARENESS_B64_BYTES
+    decoded_limit = SyncChannel::MAX_AWARENESS_BYTES
+    {
+      "!" * (encoded_limit + 1) => { outcome: "dropped_oversized_awareness", update_bytes: encoded_limit + 1 },
+      "!" * encoded_limit => { outcome: "dropped_malformed" },
+      Base64.strict_encode64("x" * (decoded_limit + 1)) =>
+        { outcome: "dropped_oversized_awareness", update_bytes: decoded_limit + 1 }
+    }.each do |update, dropped|
+      assert_frames_dropped(doc, [ { document_id: doc.id, **dropped } ],
+        "type" => "awareness", "update" => update, "cid" => "peer")
+    end
+
+    assert_empty YjsAwarenessCache.peers_for(doc.id)
+  end
+
+  test "blank frames are ignored without a frame_dropped event" do
+    doc = Document.create!(title: "BlankFrames")
+    subscribe slug: doc.slug, cid: "peer"
+
+    %w[update sync-reply awareness].product([ nil, "", " " ]).each do |type, update|
+      assert_frames_dropped(doc, [],
+        "type" => type, "update" => update, "cid" => "peer", "generation" => doc.content_generation)
+    end
+
+    assert_not doc.reload.yjs_document_updates.exists?
+    assert_empty YjsAwarenessCache.peers_for(doc.id)
+  end
+
+  test "update frames at the size limits reach the merge" do
+    doc = Document.create!(title: "UpdateAtLimit")
+    subscribe slug: doc.slug
+    at_limit = "\xff".b * YjsPersistence::MAX_UPDATE_BYTES
+
+    # Not a Yjs update, so the merge itself answers that it is invalid.
+    assert_frames_dropped(doc, [],
+      "type" => "update", "update" => Base64.strict_encode64(at_limit), "cid" => "x", "seq" => 1,
+      "generation" => doc.content_generation)
+    assert_equal({ "type" => "nack", "seq" => 1, "reason" => "invalid" }, transmissions.last)
+
+    assert_frames_dropped(doc, [ { document_id: doc.id, outcome: "dropped_malformed" } ],
+      "type" => "update", "update" => "!" * YjsPersistence::MAX_UPDATE_B64_BYTES, "cid" => "x",
+      "generation" => doc.content_generation)
+  end
+
   test "valid update frame decodes base64 once at the channel boundary" do
     doc = Document.create!(title: "SingleDecode")
     subscribe slug: doc.slug
@@ -1080,6 +1249,28 @@ class SyncChannelTest < ActionCable::Channel::TestCase
       perform :receive, { "type" => "awareness", "update" => at_limit, "cid" => "big-client", "client_id" => 555 }
     end
     assert_equal 1, YjsAwarenessCache.peers_for(doc.id).length
+  end
+
+  test "unreadable awareness frames are dropped and the connection keeps relaying" do
+    doc = Document.create!(title: "UnreadableAwareness")
+    subscribe slug: doc.slug, cid: "peer"
+
+    {
+      # Not Base64 either: the size answer proves it is refused before decoding.
+      "!" * (YjsAwarenessCache::MAX_AWARENESS_B64_BYTES + 1) => "dropped_oversized_awareness",
+      "not base64!" => "dropped_malformed"
+    }.each do |update, outcome|
+      assert_notification("frame_dropped.yjs", document_id: doc.id, outcome:) do
+        assert_no_broadcasts(SyncChannel.broadcasting_for(doc)) do
+          perform :receive, { "type" => "awareness", "update" => update, "cid" => "peer" }
+        end
+      end
+      assert_empty YjsAwarenessCache.peers_for(doc.id)
+    end
+
+    assert_broadcast_on(SyncChannel.broadcasting_for(doc), type: "awareness", update: "AAAA", cid: "peer") do
+      perform :receive, { "type" => "awareness", "update" => "AAAA", "cid" => "peer" }
+    end
   end
 
   test "unsubscribing while peers remain evicts awareness and broadcasts awareness-leave" do

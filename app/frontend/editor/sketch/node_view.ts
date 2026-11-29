@@ -9,52 +9,20 @@ import {
 import { $ctx, $prose, $view } from '@milkdown/kit/utils'
 import { Plugin, TextSelection } from '@milkdown/kit/prose/state'
 import { attrsFromSketchData, dataFromSketchNode, sketchSchema } from './schema'
-import { downloadSketchSvg } from './export'
 import { warmSketchTools } from './excalidraw_loader'
-import {
-  fitSketchViewport,
-  renderExactSketchPreview,
-  renderSketchPreview,
-  storedSketchViewport,
-} from './preview'
-import {
-  EMPTY_SKETCH_SCENE,
-  DEFAULT_SKETCH_HEIGHT,
-  MAX_SKETCH_DESCRIPTION,
-  sketchAccessibleLabel,
-  type SketchData,
-} from './scene'
+import { newSketchData, sketchAccessibleLabel, type SketchData } from './scene'
+import { SketchViewDownload } from './view_download'
+import { sketchElements, syncSketchInteractivity, syncTapeVariation } from './view_elements'
+import { SketchViewPreview } from './view_preview'
+import { SketchViewTitle } from './view_title'
 
-interface SketchControls {
+export interface SketchControls {
   edit: (data: SketchData, mount: HTMLElement, wrapper: HTMLElement) => void
   save: (data: SketchData) => void
   insert: () => void
   delete: (id: string) => void
   close: (id: string) => void
   enabled: () => boolean
-}
-
-const syncSketchInteractivity = (dom: HTMLElement, interactive: boolean) => {
-  const caption = dom.querySelector<HTMLElement>('.thinkroom-sketch-caption')
-  const title = dom.querySelector<HTMLInputElement>('.thinkroom-sketch-title')
-  const deleteButton = dom.querySelector<HTMLButtonElement>('.sketch-delete-tape')
-  dom.classList.toggle('is-editable', interactive)
-  caption?.classList.toggle('is-editable', interactive)
-  if (title) {
-    title.readOnly = !interactive
-    title.tabIndex = interactive ? 0 : -1
-    title.placeholder = interactive ? 'Add a title…' : ''
-  }
-  if (deleteButton) deleteButton.hidden = !interactive
-  if (interactive) {
-    dom.setAttribute('role', 'button')
-    dom.tabIndex = 0
-    dom.title = 'Edit sketch'
-  } else {
-    dom.removeAttribute('role')
-    dom.removeAttribute('tabindex')
-    dom.removeAttribute('title')
-  }
 }
 
 export const sketchControlsCtx = $ctx<SketchControls, 'sketchControls'>(
@@ -69,238 +37,87 @@ export const sketchControlsCtx = $ctx<SketchControls, 'sketchControls'>(
   'sketchControls',
 )
 
-const buildSketchView = (
-  initialNode: Node,
-  edit: (data: SketchData, mount: HTMLElement, wrapper: HTMLElement) => void,
-  save: (data: SketchData) => void,
-  remove: (id: string) => void,
-  close: (id: string) => void,
-  enabled: () => boolean,
-): NodeView => {
-  const dom = document.createElement('figure')
-  const preview = document.createElement('div')
-  const caption = document.createElement('figcaption')
-  const titleInput = document.createElement('input')
-  const editorMount = document.createElement('div')
-  const deleteButton = document.createElement('button')
-  const downloadButton = document.createElement('button')
+const buildSketchView = (initialNode: Node, controls: () => SketchControls): NodeView => {
+  const { dom, preview: previewElement, caption, titleInput, editorMount, deleteButton, downloadButton } =
+    sketchElements()
+  // The sketch as stored, with edits made here that are not saved yet.
   let currentData = dataFromSketchNode(initialNode)
-  let displayData = currentData
-  let renderedScene = ''
-  let renderedDescription = ''
-  let titleTimer: ReturnType<typeof setTimeout> | null = null
-  let previewGeneration = 0
-  let destroyed = false
-  let lastPreviewWidth = 0
   let renderedTapeId = ''
-  let downloadResetTimer: ReturnType<typeof setTimeout> | null = null
-
-  const syncTapeVariation = (id: string) => {
-    const hash = Array.from(id).reduce(
-      (value, character) => Math.imul(value ^ character.charCodeAt(0), 16_777_619) >>> 0,
-      2_166_136_261,
-    )
-    dom.style.setProperty('--sketch-tape-width', `${86 + (hash % 23)}px`)
-    dom.style.setProperty('--sketch-tape-offset', `${((hash >>> 8) % 21) - 10}px`)
-    dom.style.setProperty('--sketch-tape-angle', `${(((hash >>> 16) % 29) - 14) / 10}deg`)
-  }
+  const current = () => currentData
 
   // A sketch that arrived after load (a collaborator's, an undo) still needs
   // its tools ready for the first stroke or click.
   warmSketchTools()
 
-  dom.className = 'thinkroom-sketch'
-  dom.contentEditable = 'false'
-  preview.className = 'thinkroom-sketch-preview'
-  caption.className = 'thinkroom-sketch-caption'
-  titleInput.className = 'thinkroom-sketch-title'
-  titleInput.type = 'text'
-  titleInput.maxLength = MAX_SKETCH_DESCRIPTION
-  titleInput.setAttribute('aria-label', 'Sketch title')
-  caption.append(titleInput)
-  editorMount.className = 'thinkroom-sketch-editor-mount'
-  deleteButton.className = 'sketch-delete-tape'
-  deleteButton.type = 'button'
-  deleteButton.textContent = '×'
-  deleteButton.contentEditable = 'false'
-  deleteButton.setAttribute('aria-label', 'Delete sketch')
-  downloadButton.className = 'sketch-download-button'
-  downloadButton.type = 'button'
-  downloadButton.textContent = 'Download'
-  downloadButton.contentEditable = 'false'
-  downloadButton.setAttribute('aria-label', 'Download sketch as SVG')
-  dom.append(preview, editorMount, caption, downloadButton, deleteButton)
-
-  const renderExactPreview = (data: SketchData, generation: number) => {
-    // ProseMirror attaches the node view before the microtask queue drains.
-    // Measure and render there so the exact Excalidraw SVG replaces the
-    // fallback before the browser's first paint, without waiting for rAF.
-    queueMicrotask(() => {
-      if (destroyed || generation !== previewGeneration) return
-      const width = Math.max(1, preview.clientWidth || dom.clientWidth || 640)
-      lastPreviewWidth = width
-      const storedViewport = storedSketchViewport(data.scene, width, data.height)
-      const viewport = storedViewport ?? fitSketchViewport(data.scene, width, data.height)
-      displayData = storedViewport
-        ? data
-        : {
-            ...data,
-            height: viewport.height,
-            scene: {
-              ...data.scene,
-              appState: {
-                ...data.scene.appState,
-                scrollX: viewport.scrollX,
-                scrollY: viewport.scrollY,
-                zoom: { value: viewport.zoom },
-              },
-            },
-          }
-      preview.style.height = `${viewport.height}px`
-      void renderExactSketchPreview(data.scene, width, viewport).then((exactPreview) => {
-        if (!destroyed && exactPreview && generation === previewGeneration) {
-          preview.replaceChildren(exactPreview)
-        }
-      }).catch(() => {
-        // Keep the safe lightweight preview if exact SVG generation fails.
-      })
-    })
-  }
-
-  const resizeObserver = new ResizeObserver(() => {
-    if (!currentData || preview.clientWidth === 0 || preview.clientWidth === lastPreviewWidth) return
-    const generation = ++previewGeneration
-    renderExactPreview(currentData, generation)
-  })
-  resizeObserver.observe(preview)
-
-  const syncInteractivity = () => {
-    syncSketchInteractivity(dom, enabled())
-  }
+  const preview = new SketchViewPreview({ dom, preview: previewElement, current })
 
   const render = (node: Node) => {
     currentData = dataFromSketchNode(node)
     if (!currentData) {
-      preview.replaceChildren()
-      titleInput.value = 'Invalid sketch'
-      titleInput.readOnly = true
+      preview.clear()
+      title.showInvalid()
       downloadButton.hidden = true
       return
     }
     downloadButton.hidden = false
-    const scene = node.attrs.scene as string
-    if (scene !== renderedScene) displayData = currentData
-    const description = currentData.description
-    preview.style.height = `${currentData.height}px`
-    if (scene !== renderedScene) {
-      preview.replaceChildren(renderSketchPreview(currentData.scene))
-      const generation = ++previewGeneration
-      // Reuse the exact editor viewport when it contains the whole scene;
-      // legacy, agent-authored, or edge-clipped scenes are safely fitted.
-      renderExactPreview(currentData, generation)
-      renderedScene = scene
-    }
-    if (description !== renderedDescription) {
-      if (displayData) displayData = { ...displayData, description }
-      if (document.activeElement !== titleInput) titleInput.value = description
-      caption.classList.toggle('is-empty', description.length === 0)
-      renderedDescription = description
-    }
+    preview.show(currentData, node.attrs.scene as string)
+    const { description, id } = currentData
+    if (title.show(description)) preview.describe(description)
     dom.setAttribute('aria-label', sketchAccessibleLabel(currentData))
-    dom.dataset.sketchId = currentData.id
-    if (currentData.id !== renderedTapeId) {
-      syncTapeVariation(currentData.id)
-      renderedTapeId = currentData.id
+    dom.dataset.sketchId = id
+    if (id !== renderedTapeId) {
+      syncTapeVariation(dom, id)
+      renderedTapeId = id
     }
-    syncInteractivity()
+    syncSketchInteractivity(dom, controls().enabled())
   }
 
   const open = () => {
-    if (displayData && enabled()) {
-      const layoutChanged = currentData && (
-        currentData.height !== displayData.height ||
-        JSON.stringify(currentData.scene) !== JSON.stringify(displayData.scene)
-      )
-      currentData = displayData
-      if (layoutChanged) save(displayData)
-      edit(displayData, editorMount, dom)
-    }
+    if (!preview.displayed || !controls().enabled()) return
+    const layoutChanged = currentData && (
+      currentData.height !== preview.displayed.height ||
+      JSON.stringify(currentData.scene) !== JSON.stringify(preview.displayed.scene)
+    )
+    currentData = preview.displayed
+    // Saving redraws at once, so what opens is read again.
+    if (layoutChanged) controls().save(preview.displayed)
+    controls().edit(preview.displayed, editorMount, dom)
   }
+  const isInside = (target: EventTarget | null): boolean =>
+    target instanceof globalThis.Node && (editorMount.contains(target) || caption.contains(target))
   const onClick = (event: MouseEvent) => {
-    if (event.button !== 0) return
-    if (
-      event.target instanceof globalThis.Node &&
-      (editorMount.contains(event.target) || caption.contains(event.target) || !event.target.isConnected)
-    ) return
+    if (event.button !== 0 || isInside(event.target)) return
+    if (event.target instanceof globalThis.Node && !event.target.isConnected) return
     open()
   }
   const onKeyDown = (event: KeyboardEvent) => {
-    if (
-      event.target instanceof globalThis.Node &&
-      (editorMount.contains(event.target) || caption.contains(event.target))
-    ) return
+    if (isInside(event.target)) return
     if (event.key !== 'Enter' && event.key !== ' ') return
     event.preventDefault()
     open()
   }
-
-  dom.addEventListener('click', onClick)
-  dom.addEventListener('keydown', onKeyDown)
   const onDelete = (event: MouseEvent) => {
     event.preventDefault()
     event.stopPropagation()
-    if (currentData && enabled()) remove(currentData.id)
+    if (currentData && controls().enabled()) controls().delete(currentData.id)
   }
+
+  dom.addEventListener('click', onClick)
+  dom.addEventListener('keydown', onKeyDown)
   deleteButton.addEventListener('click', onDelete)
-  const resetDownloadButton = () => {
-    downloadResetTimer = null
-    downloadButton.disabled = false
-    downloadButton.textContent = 'Download'
-    downloadButton.setAttribute('aria-label', 'Download sketch as SVG')
-  }
-  const onDownload = (event: MouseEvent) => {
-    event.preventDefault()
-    event.stopPropagation()
-    if (!currentData || downloadButton.disabled) return
-    if (downloadResetTimer) clearTimeout(downloadResetTimer)
-    downloadButton.disabled = true
-    downloadButton.textContent = 'Preparing…'
-    void downloadSketchSvg(currentData.scene, currentData.description || 'sketch')
-      .then(() => {
-        if (destroyed) return
-        downloadButton.textContent = 'Downloaded'
-        downloadButton.setAttribute('aria-label', 'Sketch downloaded as SVG')
-        downloadResetTimer = setTimeout(resetDownloadButton, 1600)
-      })
-      .catch((error) => {
-        if (destroyed) return
-        console.warn('thinkroom: sketch export failed', error)
-        downloadButton.disabled = false
-        downloadButton.textContent = 'Retry'
-        downloadButton.setAttribute('aria-label', 'Sketch export failed. Retry download')
-      })
-  }
-  downloadButton.addEventListener('click', onDownload)
-  const saveTitle = () => {
-    if (!displayData || !enabled()) return
-    if (titleTimer) clearTimeout(titleTimer)
-    titleTimer = null
-    currentData = { ...displayData, description: titleInput.value }
-    displayData = currentData
-    caption.classList.toggle('is-empty', titleInput.value.length === 0)
-    save(currentData)
-  }
-  const onTitleInput = () => {
-    caption.classList.toggle('is-empty', titleInput.value.length === 0)
-    if (displayData) {
-      currentData = { ...displayData, description: titleInput.value }
-      displayData = currentData
-    }
-    if (titleTimer) clearTimeout(titleTimer)
-    titleTimer = setTimeout(saveTitle, 300)
-  }
-  titleInput.addEventListener('input', onTitleInput)
-  titleInput.addEventListener('blur', saveTitle)
+  const download = new SketchViewDownload(downloadButton, current)
+  const title = new SketchViewTitle({
+    caption,
+    input: titleInput,
+    canSave: () => Boolean(preview.displayed) && controls().enabled(),
+    edit: (description) => {
+      const edited = preview.describe(description)
+      if (edited) currentData = edited
+    },
+    save: () => {
+      if (currentData) controls().save(currentData)
+    },
+  })
   render(initialNode)
 
   return {
@@ -315,33 +132,20 @@ const buildSketchView = (
     stopEvent: (event) => event.target instanceof globalThis.Node && dom.contains(event.target),
     ignoreMutation: () => true,
     destroy: () => {
-      destroyed = true
-      previewGeneration += 1
-      resizeObserver.disconnect()
+      preview.destroy()
       dom.removeEventListener('click', onClick)
       dom.removeEventListener('keydown', onKeyDown)
-      titleInput.removeEventListener('input', onTitleInput)
-      titleInput.removeEventListener('blur', saveTitle)
       deleteButton.removeEventListener('click', onDelete)
-      downloadButton.removeEventListener('click', onDownload)
-      if (titleTimer) clearTimeout(titleTimer)
-      if (downloadResetTimer) clearTimeout(downloadResetTimer)
-      if (currentData) close(currentData.id)
+      title.destroy()
+      download.destroy()
+      if (currentData) controls().close(currentData.id)
     },
   }
 }
 
 const sketchNodeView = $view(
   sketchSchema.node,
-  (ctx): NodeViewConstructor => (node) =>
-    buildSketchView(
-      node,
-      (data, mount, wrapper) => ctx.get(sketchControlsCtx.key).edit(data, mount, wrapper),
-      (data) => ctx.get(sketchControlsCtx.key).save(data),
-      (id) => ctx.get(sketchControlsCtx.key).delete(id),
-      (id) => ctx.get(sketchControlsCtx.key).close(id),
-      () => ctx.get(sketchControlsCtx.key).enabled(),
-    ),
+  (ctx): NodeViewConstructor => (node) => buildSketchView(node, () => ctx.get(sketchControlsCtx.key)),
 )
 
 const sketchInteractivity = $prose(
@@ -366,14 +170,6 @@ const sketchInteractivity = $prose(
       },
     }),
 )
-
-const newSketchData = (): SketchData => ({
-  id: crypto.randomUUID(),
-  formatVersion: 1,
-  description: '',
-  height: DEFAULT_SKETCH_HEIGHT,
-  scene: structuredClone(EMPTY_SKETCH_SCENE),
-})
 
 const activateSketch = (view: EditorView, id: string) => {
   requestAnimationFrame(() => {

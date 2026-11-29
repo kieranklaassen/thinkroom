@@ -152,17 +152,6 @@
   background: var(--surface);
 }
 
-.sketch-button-primary {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--surface-raised);
-}
-
-.sketch-button-danger {
-  border-color: var(--sketch-danger-border);
-  color: var(--sketch-danger);
-}
-
 .sketch-error {
   margin: 0;
   border-top: 1px solid var(--sketch-danger-soft-border);

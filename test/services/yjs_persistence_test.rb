@@ -554,6 +554,36 @@ class YjsPersistenceTest < ActiveSupport::TestCase
     end
   end
 
+  test "a fold with a gap that cannot produce a loadable blob keeps the stored state and every row" do
+    doc = Document.create!(title: "DegradedGap")
+    YjsPersistence.merge(doc, b64_update_for("stored;"))
+    stored = fold_and_reload(doc).yjs_state
+
+    client = Y::Doc.new
+    client.get_text("t") << "first;"
+    before_second = client.encode_state_vector
+    client.get_text("t") << "second;"
+    YjsPersistence.merge(doc, b64_update_for("arrived;"))
+    YjsPersistence.merge(doc, Base64.strict_encode64(client.encode_state_as_update(before_second)))
+
+    original = YjsPersistence.singleton_class.instance_method(:load_verified_blob)
+    YjsPersistence.define_singleton_method(:load_verified_blob) { |*| nil }
+    begin
+      assert_notification("fold.yjs", outcome: "invalid_encode") do
+        served = text_of(doc)
+        assert_includes served, "stored;"
+        assert_includes served, "arrived;"
+      end
+    ensure
+      YjsPersistence.singleton_class.define_method(:load_verified_blob, original)
+      YjsPersistence.singleton_class.send(:private, :load_verified_blob)
+    end
+
+    assert_equal stored, doc.reload.yjs_state
+    assert_equal 2, doc.yjs_document_updates.count
+    assert_includes text_of(doc), "arrived;"
+  end
+
   test "the merge threshold triggers an inline fold" do
     doc = Document.create!(title: "Threshold")
     client = Y::Doc.new

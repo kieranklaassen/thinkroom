@@ -289,14 +289,3 @@
   opacity: 0.6;
   cursor: default;
 }
-
-.btn-ghost {
-  color: var(--ink-soft);
-  border: 1px solid var(--line);
-  background: transparent;
-}
-
-.btn-ghost:hover {
-  color: var(--ink);
-  border-color: var(--ink-faint);
-}

@@ -300,6 +300,61 @@ class SnapshotTest < ActionDispatch::IntegrationTest
     assert_equal 1, @document.reload.provenance_spans.length
   end
 
+  test "span fields are coerced the same with and without an unknown key beside them" do
+    spans = [
+      { text: "x" * 300, chars: "0x10", state: "endorsed", author: "  Scout  ", kind: "ai" },
+      { kind: "human", state: "pending", chars: 2.9 },
+      { kind: "human", state: "pending", chars: 3, author: nil, text: false },
+      { kind: "human", state: "pending", chars: 4, author: 7, text: true },
+      { kind: "human", state: "pending", chars: nil },
+      {}
+    ]
+    stored = [ spans, spans.map { |span| span.merge("kind(1i)": "ai", extra: { a: [ 1 ] }) } ].map do |list|
+      post document_snapshot_path(@document.slug), params: { markdown: "ok", spans: list }, as: :json
+      assert_response :ok
+      @document.reload.provenance_spans
+    end
+
+    assert_equal [
+      { "kind" => "ai", "author" => "Scout", "state" => "endorsed", "chars" => 16, "text" => "x" * 280 },
+      { "kind" => "human", "author" => "", "state" => "pending", "chars" => 2, "text" => "" },
+      { "kind" => "human", "author" => "", "state" => "pending", "chars" => 3, "text" => "false" },
+      { "kind" => "human", "author" => "7", "state" => "pending", "chars" => 4, "text" => "true" }
+    ], stored.first
+    assert_equal stored.first, stored.last
+  end
+
+  test "nested span values are dropped field by field" do
+    plain = { kind: "human", author: "A", state: "pending", chars: 1, text: "t" }
+    nested = [ [ "human" ], [], { a: 1 } ]
+    spans = plain.keys.product(nested).map { |key, value| plain.merge(key => value) }
+    post document_snapshot_path(@document.slug), params: { markdown: "ok", spans: }, as: :json
+
+    assert_response :ok
+    expected = %w[author text].flat_map { |key| [ plain.stringify_keys.merge(key => "") ] * nested.size }
+    assert_equal expected, @document.reload.provenance_spans
+  end
+
+  test "unpermitted span names are still reported, and only those" do
+    plain = { kind: "human", author: "A", state: "pending", chars: 1, text: "t" }
+    previous = ActionController::Parameters.action_on_unpermitted_parameters
+    ActionController::Parameters.action_on_unpermitted_parameters = :log
+    reported = []
+    collect = ->(*, payload) { reported << payload[:keys] }
+    ActiveSupport::Notifications.subscribed(collect, "unpermitted_parameters.action_controller") do
+      post document_snapshot_path(@document.slug), params: {
+        markdown: "ok",
+        spans: [ plain, plain.merge(extra: 1), plain.merge(text: [ 1 ]), plain.merge(action: "x"), plain.except(:text) ]
+      }, as: :json
+    end
+
+    assert_response :ok
+    assert_equal [ [ "extra" ], [ "text" ] ], reported
+    assert_equal 5, @document.reload.provenance_spans.length
+  ensure
+    ActionController::Parameters.action_on_unpermitted_parameters = previous
+  end
+
   test "durable sync update persists and broadcasts the Yjs diff" do
     ydoc = Y::Doc.new
     ydoc.get_text("task") << "checked"
@@ -411,5 +466,109 @@ class SnapshotTest < ActionDispatch::IntegrationTest
          as: :json
     assert_response :unprocessable_entity
     assert_not @document.reload.yjs_document_updates.exists?
+  end
+
+  test "a span with an unknown review state is dropped" do
+    post document_snapshot_path(@document.slug), params: {
+      markdown: "ok",
+      spans: [
+        { kind: "ai", state: "approved", chars: 2, text: "no" },
+        { kind: "ai", state: "reviewed", chars: 2, text: "ok" }
+      ]
+    }, as: :json
+
+    assert_response :ok
+    assert_equal [ "reviewed" ], @document.reload.provenance_spans.pluck("state")
+  end
+
+  test "an oversized state vector leaves the stored snapshot alone" do
+    post document_snapshot_path(@document.slug), params: {
+      markdown: "replacement", spans: [], state_vector: "A" * (DocumentsController::MAX_STATE_VECTOR_BYTES + 1)
+    }, as: :json
+
+    assert_response :content_too_large
+    assert_equal "original", @document.reload.content_snapshot
+  end
+
+  test "snapshots store valid diagram heights, merge later ones, and never lose them to an invalid report" do
+    push_hints = lambda do |render_hints|
+      post document_snapshot_path(@document.slug), params: { markdown: "ok", spans: [], render_hints: }, as: :json
+      assert_response :ok
+      @document.reload.render_hints
+    end
+
+    stored = push_hints.call({
+      mermaid: { abc123: 300, def456: "450", "Not A Hash" => 300, small: 95, large: 2001, text: "tall" },
+      other: { abc123: 300 }
+    })
+    assert_equal({ "mermaid" => { "abc123" => 300, "def456" => 450 } }, stored)
+
+    stored = push_hints.call({ mermaid: { abc123: 320 } })
+    assert_equal({ "mermaid" => { "def456" => 450, "abc123" => 320 } }, stored)
+
+    [ { mermaid: { abc123: 1 } }, { mermaid: "tall" }, "tall" ].each do |invalid|
+      assert_equal stored, push_hints.call(invalid)
+    end
+  end
+
+  test "a sync update with a stale snapshot keeps the edit and the stored snapshot" do
+    YjsPersistence.merge(@document, Base64.strict_encode64(update_with("first writer").first))
+    update, state_vector = update_with("second writer")
+
+    post_sync_update(update, content: "second writer", state_vector:)
+
+    assert_response :conflict
+    assert_includes response.parsed_body["error"], "stale"
+    assert_edit_stored_without_snapshot "second writer"
+  end
+
+  test "a sync update whose snapshot has no state vector keeps the edit and the stored snapshot" do
+    update, = update_with("the edit")
+
+    post_sync_update(update, content: "the edit")
+
+    assert_response :unprocessable_entity
+    assert_includes response.parsed_body["error"], "state vector"
+    assert_edit_stored_without_snapshot "the edit"
+  end
+
+  test "a sync update with an oversized snapshot keeps the edit and the stored snapshot" do
+    update, state_vector = update_with("the edit")
+
+    post_sync_update(update, content: "x" * (DocumentsController::MAX_SNAPSHOT_BYTES + 1), state_vector:)
+
+    assert_response :content_too_large
+    assert_edit_stored_without_snapshot "the edit"
+  end
+
+  test "a sync update with an oversized state vector keeps the edit and the stored snapshot" do
+    update, = update_with("the edit")
+
+    post_sync_update(update, content: "the edit", state_vector: "A" * (DocumentsController::MAX_STATE_VECTOR_BYTES + 1))
+
+    assert_response :content_too_large
+    assert_edit_stored_without_snapshot "the edit"
+  end
+
+  private
+
+  def update_with(text)
+    ydoc = Y::Doc.new
+    ydoc.get_text("t") << text
+    [ ydoc.encode_state_as_update, Base64.strict_encode64(ydoc.encode_state_vector) ]
+  end
+
+  def post_sync_update(update, **snapshot)
+    post document_sync_update_path(@document.slug), params: {
+      update: Base64.strict_encode64(update), generation: @document.content_generation, spans: [], **snapshot
+    }, as: :json
+  end
+
+  def assert_edit_stored_without_snapshot(text)
+    full_state, = YjsPersistence.state_b64(@document.reload)
+    stored = Y::Doc.new
+    stored.apply_update(Base64.strict_decode64(full_state))
+    assert_includes stored.get_text("t").to_s, text
+    assert_equal "original", @document.reload.content_snapshot
   end
 end

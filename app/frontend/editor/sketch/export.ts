@@ -17,18 +17,8 @@ export async function sketchToSvg(scene: SketchScene): Promise<SVGSVGElement> {
   })
 }
 
-export const svgMarkup = (svg: SVGSVGElement): string =>
+const svgMarkup = (svg: SVGSVGElement): string =>
   new XMLSerializer().serializeToString(svg)
-
-export async function copySketchSvg(scene: SketchScene): Promise<void> {
-  const markup = svgMarkup(await sketchToSvg(scene))
-  const blob = new Blob([markup], { type: 'image/svg+xml' })
-  try {
-    await navigator.clipboard.write([new ClipboardItem({ 'image/svg+xml': blob })])
-  } catch {
-    await navigator.clipboard.writeText(markup)
-  }
-}
 
 export async function downloadSketchSvg(scene: SketchScene, name: string): Promise<void> {
   const markup = svgMarkup(await sketchToSvg(scene))

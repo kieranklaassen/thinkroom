@@ -7,8 +7,9 @@
 #   server -> joining client : { type: "sync", update, sv, checksum?, generation, seed?, seed_claim?, seed_pending?, content_format?, seed_content?, seed_author_kind?, seed_author_name? }
 #                              # seed_claim: identifies the claim `seed` granted; returned on the claimant's frames until its
 #                              # seed is stored, and refused (write-denied stale) once another claimant's seed is.
-#                              # seed_pending: nothing is stored yet and another subscriber holds the seed claim, so the
-#                              # empty state is not the document. Viewers who cannot write also get the seed_* fields to show.
+#                              # seed_pending: nothing is stored yet and this subscriber holds no seed claim (another does, or it
+#                              # cannot write), so the empty state is not the document. Viewers who cannot write also get the
+#                              # seed_* fields to show.
 #                              { type: "awareness", update, cid }     # cached active peers, unicast on join
 #                              { type: "write-denied", reason: "stale", stale: true, locked: false, generation }
 #   server -> sender         : { type: "ack", seq }                            # durable merge receipt (when seq was sent)
@@ -98,7 +99,7 @@ class SyncChannel < ApplicationCable::Channel
       evict_awareness
     end
   rescue StandardError => e
-    Rails.logger.warn("SyncChannel: unsubscribe cleanup failed: #{e.class}: #{e.message}")
+    Rails.logger.warn("SyncChannel: unsubscribe cleanup failed: #{LogContent.describe(e)}")
   end
 
   def receive(data)
@@ -107,45 +108,9 @@ class SyncChannel < ApplicationCable::Channel
     message = data.slice("type", "update", "cid")
     case data["type"]
     when "update", "sync-reply"
-      # Validate before relaying or buffering: oversized or malformed frames
-      # must neither allocate unbounded decode buffers, reach peers, nor crash
-      # the channel action.
-      update = data["update"].to_s
-      return if update.blank?
-
-      if update.bytesize > YjsPersistence::MAX_UPDATE_B64_BYTES
-        ActiveSupport::Notifications.instrument(
-          "frame_dropped.yjs", document_id: @document.id, outcome: "dropped_oversized"
-        )
-        return
-      end
-
-      decoded = begin
-        Base64.strict_decode64(update)
-      rescue ArgumentError
-        ActiveSupport::Notifications.instrument(
-          "frame_dropped.yjs", document_id: @document.id, outcome: "dropped_malformed"
-        )
-        return
-      end
-
-      if decoded.bytesize > YjsPersistence::MAX_UPDATE_BYTES
-        ActiveSupport::Notifications.instrument(
-          "frame_dropped.yjs", document_id: @document.id, outcome: "dropped_oversized"
-        )
-        return
-      end
-      generation = YjsPersistence.parse_generation(data["generation"])
-
-      seq = nil
-      if data.key?("seq")
-        seq = Integer(data["seq"], exception: false)
-        return unless seq&.positive?
-      end
-
-      persist_and_broadcast(message, decoded, generation:, seed_claim: data["seed_claim"], seq:)
+      handle_update(data, message)
     when "awareness"
-      handle_awareness(data)
+      handle_awareness(data, message)
     when "seed-decline"
       decline_seed_claim
     when "seed-request"
@@ -256,38 +221,33 @@ class SyncChannel < ApplicationCable::Channel
       client_checksum == @document.yjs_state_checksum
   end
 
-  def handle_awareness(data)
+  def handle_update(data, message)
+    decoded = decode_frame(
+      data["update"].to_s,
+      max_b64_bytes: YjsPersistence::MAX_UPDATE_B64_BYTES,
+      max_bytes: YjsPersistence::MAX_UPDATE_BYTES
+    ) { drop_frame("dropped_oversized") }
+    return unless decoded
+
+    generation = YjsPersistence.parse_generation(data["generation"])
+
+    seq = nil
+    if data.key?("seq")
+      seq = Integer(data["seq"], exception: false)
+      return unless seq&.positive?
+    end
+
+    persist_and_broadcast(message, decoded, generation:, seed_claim: data["seed_claim"], seq:)
+  end
+
+  def handle_awareness(data, message)
     update = data["update"].to_s
-    return if update.blank?
-
-    if update.bytesize > YjsAwarenessCache::MAX_AWARENESS_B64_BYTES
-      ActiveSupport::Notifications.instrument(
-        "frame_dropped.yjs",
-        document_id: @document.id,
-        outcome: "dropped_oversized_awareness",
-        update_bytes: update.bytesize
-      )
-      return
-    end
-
-    decoded = begin
-      Base64.strict_decode64(update)
-    rescue ArgumentError
-      ActiveSupport::Notifications.instrument(
-        "frame_dropped.yjs", document_id: @document.id, outcome: "dropped_malformed"
-      )
-      return
-    end
-
-    if decoded.bytesize > MAX_AWARENESS_BYTES
-      ActiveSupport::Notifications.instrument(
-        "frame_dropped.yjs",
-        document_id: @document.id,
-        outcome: "dropped_oversized_awareness",
-        update_bytes: decoded.bytesize
-      )
-      return
-    end
+    decoded = decode_frame(
+      update,
+      max_b64_bytes: YjsAwarenessCache::MAX_AWARENESS_B64_BYTES,
+      max_bytes: MAX_AWARENESS_BYTES
+    ) { |update_bytes| drop_frame("dropped_oversized_awareness", update_bytes:) }
+    return unless decoded
 
     cid = data["cid"].presence&.to_s || @subscriber_cid
     @subscriber_cid ||= cid
@@ -298,7 +258,38 @@ class SyncChannel < ApplicationCable::Channel
     @awareness_client_id ||= client_id
 
     YjsAwarenessCache.put(@document.id, @subscriber_key, update:, cid:, client_id:)
-    self.class.broadcast_to(@document, data.slice("type", "update", "cid"))
+    self.class.broadcast_to(@document, message)
+  end
+
+  # Validate before relaying or buffering: oversized or malformed frames must
+  # neither allocate unbounded decode buffers, reach peers, nor crash the
+  # channel action. Returns the decoded bytes, or nil for a frame to ignore;
+  # yields the refused size of an oversized one, encoded or decoded.
+  def decode_frame(update, max_b64_bytes:, max_bytes:)
+    return if update.blank?
+
+    if update.bytesize > max_b64_bytes
+      yield update.bytesize
+      return
+    end
+
+    decoded = begin
+      Base64.strict_decode64(update)
+    rescue ArgumentError
+      drop_frame("dropped_malformed")
+      return
+    end
+
+    if decoded.bytesize > max_bytes
+      yield decoded.bytesize
+      return
+    end
+
+    decoded
+  end
+
+  def drop_frame(outcome, **sizes)
+    ActiveSupport::Notifications.instrument("frame_dropped.yjs", document_id: @document.id, outcome:, **sizes)
   end
 
   def transmit_cached_awareness
@@ -349,10 +340,10 @@ class SyncChannel < ApplicationCable::Channel
     # whose claim is malformed, or whose seed came after other stored content.
     transmit({ type: "write-denied", locked: false, stale: true })
   rescue ArgumentError => e
-    Rails.logger.warn("SyncChannel: undecodable update dropped: #{e.message}")
+    Rails.logger.warn("SyncChannel: undecodable update dropped: #{LogContent.describe(e)}")
     transmit({ type: "nack", seq:, reason: "invalid" }) if seq
   rescue StandardError => e
-    Rails.logger.warn("SyncChannel: merge failed: #{e.class}: #{e.message}")
+    Rails.logger.warn("SyncChannel: merge failed: #{LogContent.describe(e)}")
     transmit({ type: "nack", seq:, reason: "retryable" }) if seq
   end
 
@@ -367,8 +358,9 @@ class SyncChannel < ApplicationCable::Channel
   # Exactly one client seeds an empty document from its markdown template.
   # The atomic claim lives on Document (shared with the HTTP grant path in
   # documents#show); this channel path remains as the stale-claim fallback.
+  # Only a writer can store a seed, so only a writer takes the claim.
   def claim_seed?
-    @document.try_claim_seed
+    writable? && @document.try_claim_seed
   end
 
   # A subscriber granted the seed claim in its handshake hands it back when it

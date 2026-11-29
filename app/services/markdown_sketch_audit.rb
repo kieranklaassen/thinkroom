@@ -26,7 +26,7 @@ class MarkdownSketchAudit
       source = content.to_s
       return Result.new(fence_count: 0, unrecognized_count: 0) if source.blank?
 
-      self.in(DocumentPlainText.fragment(format: "markdown", content: source))
+      self.in(DocumentPlainText.readable(format: "markdown", content: source))
     end
 
     # The audit of an already parsed source. Read it before the text
@@ -34,7 +34,7 @@ class MarkdownSketchAudit
     def in(fragment)
       fence_count = 0
       unrecognized_count = 0
-      fragment.css('pre[lang="excalidraw"] > code').each do |node|
+      fragment.xpath(DocumentPlainText::MARKDOWN_SKETCHES, DocumentPlainText::NO_NAMESPACES).each do |node|
         fence_count += 1
         # ThinkroomSketch.parse_markdown_fence is the single recognition
         # authority the renderer also uses, so a fence counts as unrecognized

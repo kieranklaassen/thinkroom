@@ -1,5 +1,8 @@
 module Api
   class DocsController < BaseController
+    # What an index entry shows. The rest of a document row is megabytes.
+    INDEX_COLUMNS = %i[id slug title content_format created_at updated_at].freeze
+
     rate_limit_document_creation
     rate_limit_document_update
 
@@ -159,7 +162,7 @@ module Api
     def index_documents
       return Document.none unless current_api_user
 
-      current_api_user.documents.order(created_at: :desc).limit(50)
+      current_api_user.documents.select(*INDEX_COLUMNS).order(created_at: :desc).limit(50)
     end
 
     def index_document_response(doc)

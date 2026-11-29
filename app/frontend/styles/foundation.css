@@ -67,7 +67,6 @@
   --sketch-resize-thumb: rgb(65 51 32 / 18%);
   --sketch-resize-thumb-active: rgb(65 51 32 / 34%);
   --sketch-danger: #a1372c;
-  --sketch-danger-border: rgb(161 55 44 / 35%);
   --sketch-danger-soft-border: rgb(161 55 44 / 18%);
   --sketch-danger-hover-border: rgb(161 55 44 / 22%);
   --sketch-danger-hover-bg: #f6ddd5;
@@ -124,7 +123,6 @@
   --sketch-resize-thumb: rgb(43 43 43 / 28%);
   --sketch-resize-thumb-active: rgb(43 43 43 / 50%);
   --sketch-danger: #4f4f4f;
-  --sketch-danger-border: rgb(43 43 43 / 28%);
   --sketch-danger-soft-border: rgb(43 43 43 / 14%);
   --sketch-danger-hover-border: rgb(43 43 43 / 42%);
   --sketch-danger-hover-bg: #eeeeee;

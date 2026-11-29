@@ -14,6 +14,11 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     "```excalidraw\n#{JSON.generate(payload)}\n```"
   end
 
+  def sketch_svg(elements)
+    html = DocumentPreviewHtml.call(format: "markdown", content: sketch_fence(elements:))
+    Nokogiri::HTML5.fragment(html).at_css("svg.sketch-preview-svg")
+  end
+
   test "renders markdown to sanitized prose html" do
     html = DocumentPreviewHtml.call(format: "markdown", content: "# Title\n\nA **bold** line.")
 
@@ -132,11 +137,25 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     html = DocumentPreviewHtml.call(format: "markdown", content: "<script>alert(1)</script>\n\nsafe")
 
     # The editor shows raw HTML blocks as literal text (data-type="html"
-    # spans); Commonmarker's tagfilter + the sanitizer keep the preview
+    # spans); DocumentMarkdown's GFM tagfilter + the sanitizer keep the preview
     # identical — visible escaped source, never an executable element.
     refute_includes html, "<script"
     assert_includes html, "&lt;script"
     assert_includes html, "safe"
+  end
+
+  test "unclosed raw HTML tags in markdown prose do not truncate or corrupt following blocks" do
+    %w[script style iframe textarea plaintext title xmp noembed noframes].each do |tag|
+      html = DocumentPreviewHtml.call(
+        format: "markdown",
+        content: "Avoid <#{tag}> tags.\n\n## Section 2\n\n**Keep me**"
+      )
+
+      refute_includes html, "<#{tag}", tag
+      assert_includes html, "&lt;#{tag}", tag
+      assert_includes html, "<h2>Section 2</h2>", tag
+      assert_includes html, "<strong>Keep me</strong>", tag
+    end
   end
 
   test "keeps provenance spans from raw markdown HTML so tints paint first frame" do
@@ -184,6 +203,34 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     assert_includes html, "<rect" # the scene is actually drawn, not a gray box
     assert_includes html, "--sketch-tape-width" # deterministic tape variation
     refute_includes html, "formatVersion" # raw scene JSON never reaches the preview
+  end
+
+  test "draws ellipses and diamonds inside their bounds" do
+    box = { x: 10, y: 20, width: 100, height: 60 }
+    svg = sketch_svg([ { type: "ellipse", **box }, { type: "diamond", **box } ])
+
+    assert_equal %w[60 50 50 30], %w[cx cy rx ry].map { |name| svg.at_css("ellipse")[name] }
+    assert_equal "60,20 110,50 60,80 10,50", svg.at_css("polygon")["points"]
+  end
+
+  test "draws lines and strokes through their points, and only arrows get a head" do
+    points = [ [ 0, 0 ], [ 100, 0 ] ]
+    svg = sketch_svg(%w[line freedraw arrow].map.with_index { |type, row| { type:, x: 5, y: row * 10, points: } })
+
+    strokes = svg.css("polyline").map { |line| line["points"] }
+    assert_equal [ "5,0 105,0", "5,10 105,10", "5,20 105,20" ], strokes.first(3)
+    assert_equal 4, strokes.size
+
+    barb, tip, other_barb = strokes.last.split.map { |point| point.split(",").map(&:to_f) }
+    assert_equal [ 105.0, 20.0 ], tip
+    assert_operator barb.first, :<, 105
+    assert_in_delta barb.first, other_barb.first, 0.001
+    assert_in_delta 20, (barb.last + other_barb.last) / 2, 0.001
+    assert_not_in_delta barb.last, other_barb.last, 1
+  end
+
+  test "an arrow with one point draws no head" do
+    assert_equal [ "5,5" ], sketch_svg([ { type: "arrow", x: 5, y: 5, points: [ [ 0, 0 ] ] } ]).css("polyline").map { |line| line["points"] }
   end
 
   test "marks sketches editable only when the viewer gets sketch controls" do
@@ -299,5 +346,199 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     refute_equal shown, hinted
     assert_includes hinted, "min-height: 240px"
     refute_includes shown, "min-height: 240px"
+  end
+
+  test "wraps outer and sibling tables once without wrapping nested tables" do
+    source = <<~HTML
+      <table><tbody><tr><td>
+        <table><tbody><tr><td>inner</td></tr></tbody></table>
+      </td></tr></tbody></table>
+      <table><tbody><tr><td>second</td></tr></tbody></table>
+    HTML
+
+    html = DocumentPreviewHtml.call(format: "html", content: source)
+    fragment = Nokogiri::HTML5.fragment(html)
+
+    assert_equal 2, fragment.css("div.milkdown-table-block").length
+    assert_equal 2, fragment.css("div.table-wrapper").length
+    assert_equal 3, fragment.css("table").length
+    assert_equal 0, fragment.css("table div.milkdown-table-block").length
+  end
+
+  test "adds trailing breaks for empty paragraphs and trailing hard breaks after newline collapse" do
+    html = DocumentPreviewHtml.call(
+      format: "html",
+      content: "<p></p><p>line<br>\n</p><p>line<br>\nnext</p>"
+    )
+
+    assert_includes html, '<p><br class="ProseMirror-trailingBreak"></p>'
+    assert_includes html, '<p>line<br><br class="ProseMirror-trailingBreak"></p>'
+    assert_includes html, "<p>line<br>next</p>"
+  end
+
+  test "preserves text runs adjacent to unwrapped elements instead of dropping surrounding whitespace" do
+    source = "<ul>\n  <li><p>item</p></li>\n</ul>\n<custom-tag>\n  kept\n</custom-tag>"
+
+    html = DocumentPreviewHtml.call(format: "html", content: source)
+
+    assert_equal "<ul><li><p>item</p></li></ul>\n\n  kept\n", html
+  end
+
+  test "handles case-insensitive Mermaid fences in markdown" do
+    html = DocumentPreviewHtml.call(
+      format: "markdown",
+      content: "```MERMAID\nflowchart LR\n  A --> B\n```",
+      editable: false
+    )
+
+    assert_includes html, 'class="mermaid-diagram"'
+    refute_includes html, "flowchart LR"
+  end
+
+  test "removes multi-node all-whitespace runs left by unwrapped tags between blocks" do
+    source = "<ul>\n  <li>a</li>\n  <custom-tag>   </custom-tag>\n  <li>b</li>\n</ul>"
+
+    html = DocumentPreviewHtml.call(format: "html", content: source)
+
+    assert_equal "<ul><li>a</li><li>b</li></ul>", html
+  end
+
+  test "canonicalizes button-scope table unwrapping inside p with ProseMirror trailing breaks" do
+    source = "<p><button><table><tr><td>x</td></tr></table></button></p>"
+
+    html = DocumentPreviewHtml.call(format: "html", content: source)
+
+    assert_equal(
+      '<p><br class="ProseMirror-trailingBreak"></p>' \
+      '<div class="milkdown-table-block"><div class="table-wrapper">' \
+      "<table><tbody><tr><td>x</td></tr></tbody></table></div></div>" \
+      '<p><br class="ProseMirror-trailingBreak"></p>',
+      html
+    )
+  end
+
+  test "annotates Active Storage image dimensions in a batched query" do
+    first = ActiveStorage::Blob.create_and_upload!(
+      io: StringIO.new("\x89PNG\r\n\x1A\nfirst"),
+      filename: "first.png",
+      content_type: "image/png"
+    )
+    first.update!(metadata: first.metadata.merge("width" => 640, "height" => 360))
+
+    second = ActiveStorage::Blob.create_and_upload!(
+      io: StringIO.new("\x89PNG\r\n\x1A\nsecond"),
+      filename: "second.png",
+      content_type: "image/png"
+    )
+    second.update!(metadata: second.metadata.merge("width" => 800, "height" => 450))
+
+    markdown = <<~MD
+      ![first](/rails/active_storage/blobs/redirect/#{first.signed_id}/first.png)
+
+      ![second](/rails/active_storage/blobs/redirect/#{second.signed_id}/second.png)
+    MD
+
+    blob_queries = []
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      next if payload[:name] == "SCHEMA" || payload[:cached]
+
+      blob_queries << payload[:sql] if payload[:sql].include?("active_storage_blobs")
+    end
+
+    html = begin
+      DocumentPreviewHtml.call(format: "markdown", content: markdown)
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+    end
+
+    imgs = Nokogiri::HTML5.fragment(html).css("img[src]")
+
+    assert_equal 1, blob_queries.size
+    assert_equal 2, imgs.size
+    assert_equal [ "640", "360" ], [ imgs[0]["width"], imgs[0]["height"] ]
+    assert_equal [ "800", "450" ], [ imgs[1]["width"], imgs[1]["height"] ]
+  end
+
+  test "puts the Mermaid loading figure where its source is, and before it when editable" do
+    figure = '<figure class="mermaid-diagram" data-state="loading" aria-label="Mermaid diagram">' \
+      '<span class="mermaid-diagram-status" role="status">Rendering diagram…</span></figure>'
+    content = "Before\n\n```mermaid\ngraph TD\n```\n\nAfter"
+    render = ->(editable) { DocumentPreviewHtml.call(format: "markdown", content:, editable:) }
+
+    assert_equal "<p>Before</p>#{figure}<p>After</p>", render.(false)
+    assert_equal(
+      "<p>Before</p>#{figure}<pre data-language=\"mermaid\"><code>graph TD\n</code></pre><p>After</p>",
+      render.(true)
+    )
+  end
+
+  test "ignores Mermaid hints that are not a positive whole number" do
+    hash = DocumentPreviewHtml.mermaid_source_hash("graph TD")
+
+    [ 0, -5, "240", 240.5, nil ].each do |height|
+      html = DocumentPreviewHtml.call(
+        format: "markdown", content: "```mermaid\ngraph TD\n```", render_hints: { "mermaid" => { hash => height } }
+      )
+
+      assert_includes html, "mermaid-diagram"
+      refute_includes html, "min-height", height.inspect
+    end
+
+    [ nil, [], { "mermaid" => nil }, { "mermaid" => [ hash, 240 ] } ].each do |render_hints|
+      html = DocumentPreviewHtml.call(format: "markdown", content: "```mermaid\ngraph TD\n```", render_hints:)
+
+      assert_includes html, "mermaid-diagram"
+      refute_includes html, "min-height", render_hints.inspect
+    end
+  end
+
+  test "reserves an image's box only when its link verifies and its size is known" do
+    blob = ActiveStorage::Blob.create_and_upload!(
+      io: StringIO.new("\x89PNG\r\n\x1A\nsized"), filename: "sized.png", content_type: "image/png"
+    )
+    path = "/rails/active_storage/blobs/redirect/#{blob.signed_id}/sized.png"
+    size = lambda do |src, label|
+      html = DocumentPreviewHtml.call(format: "html", content: %(<p><img src="#{src}" width="7" alt="#{label}"></p>))
+      img = Nokogiri::HTML5.fragment(html).at_css("img[src]")
+      [ img["width"], img["height"] ]
+    end
+
+    assert_equal [ nil, nil ], size.(path, "no size yet")
+
+    blob.update!(metadata: blob.metadata.merge("width" => 640, "height" => 360))
+
+    # The sanitizer drops a width written in the source; the known one replaces it.
+    assert_equal [ "640", "360" ], size.(path, "sized")
+    assert_equal [ "640", "360" ], size.(path.sub("redirect", "proxy"), "proxied")
+    assert_equal [ nil, nil ], size.(path.sub(blob.signed_id, "tampered"), "unverified")
+    other_purpose = ActiveStorage.verifier.generate(blob.id, purpose: :other)
+    assert_equal [ nil, nil ], size.(path.sub(blob.signed_id, other_purpose), "other purpose")
+  end
+
+  test "keeps an ordinary figure and collapses the whitespace between its blocks" do
+    figure = "<figure>\n <p>a</p>\n <figcaption>b</figcaption>\n</figure>"
+
+    %w[html markdown].each do |format|
+      assert_equal "<figure><p>a</p><figcaption>b</figcaption></figure>",
+                   DocumentPreviewHtml.call(format:, content: figure).strip
+    end
+  end
+
+  test "keeps sketch JSON in an HTML code block as code" do
+    payload = sketch_fence.lines[1].chomp
+    content = "<pre><code>#{CGI.escapeHTML(payload)}</code></pre>"
+
+    refute_includes DocumentPreviewHtml.call(format: "html", content:), "thinkroom-sketch"
+    assert_includes DocumentPreviewHtml.call(format: "markdown", content:), "thinkroom-sketch"
+  end
+
+  test "counts each editable Mermaid pair once and a blank preview as nothing" do
+    pair = "```mermaid\ngraph TD\n```"
+    html = DocumentPreviewHtml.call(format: "markdown", content: "#{pair}\n\n#{pair}", editable: true)
+
+    # Two diagrams, and the paragraph the trailing plugin adds after the last.
+    assert_equal 3, DocumentPreviewHtml.block_count(html)
+    assert_equal 0, DocumentPreviewHtml.block_count("")
+    assert_equal 0, DocumentPreviewHtml.block_count(nil)
   end
 end

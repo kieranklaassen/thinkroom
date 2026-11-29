@@ -14,7 +14,6 @@ class Activity < ApplicationRecord
   end
 
   def as_props
-    slice(:id, :actor_name, :actor_kind, :action, :detail)
-      .merge(created_at: created_at.iso8601)
+    { id:, actor_name:, actor_kind:, action:, detail:, created_at: created_at.iso8601 }
   end
 end

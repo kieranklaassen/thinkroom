@@ -25,6 +25,24 @@ class DocumentCreateTest < ActionDispatch::IntegrationTest
     assert_equal "Anonymous", doc.seed_author_name
   end
 
+  test "conflicting content fields create nothing and say why" do
+    assert_no_difference -> { Document.count } do
+      post documents_path, params: { content: "# One", markdown: "# Two" }, headers: browser
+    end
+
+    assert_redirected_to root_path
+    assert_equal "Send content or legacy markdown, not both", session[:inertia_errors][:content]
+  end
+
+  test "content over the size limit creates nothing and says why" do
+    assert_no_difference -> { Document.count } do
+      post documents_path, params: { content: "é" * (Document::MAX_CONTENT_BYTES / 2 + 1) }, headers: browser, as: :json
+    end
+
+    assert_redirected_to root_path
+    assert_equal "Document content is too long", session[:inertia_errors][:content]
+  end
+
   test "browser creation stays Markdown when an HTML format is requested" do
     post documents_path, params: { content_format: "html" }, headers: browser
 

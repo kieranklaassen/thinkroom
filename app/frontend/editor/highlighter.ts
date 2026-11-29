@@ -1,17 +1,40 @@
-import { createHighlighter } from 'shiki'
 import { createParser, type Parser } from '@milkdown/plugin-highlight/shiki'
 import { connectedImport, isOffline } from './connection'
-
-const LANGS = [
-  'javascript', 'typescript', 'tsx', 'jsx', 'ruby', 'python', 'json',
-  'bash', 'html', 'css', 'markdown', 'sql', 'yaml', 'go', 'rust',
-]
 
 let readyParser: Parser | null = null
 
 /** Singleton shiki-backed parser for code block highlighting. */
 const shikiParser = connectedImport<Parser>(async () => {
-  const highlighter = await createHighlighter({ themes: ['github-light'], langs: LANGS })
+  // Everything is requested together, so nothing waits for shiki's core to
+  // arrive first, and one failed request fails the whole load.
+  const [{ createHighlighterCore }, { createOnigurumaEngine }, wasm, theme, langs] = await Promise.all([
+    import('shiki/core'),
+    import('shiki/engine/oniguruma'),
+    import('shiki/wasm'),
+    import('shiki/themes/github-light.mjs'),
+    Promise.all([
+      import('shiki/langs/javascript.mjs'),
+      import('shiki/langs/typescript.mjs'),
+      import('shiki/langs/tsx.mjs'),
+      import('shiki/langs/jsx.mjs'),
+      import('shiki/langs/ruby.mjs'),
+      import('shiki/langs/python.mjs'),
+      import('shiki/langs/json.mjs'),
+      import('shiki/langs/bash.mjs'),
+      import('shiki/langs/html.mjs'),
+      import('shiki/langs/css.mjs'),
+      import('shiki/langs/markdown.mjs'),
+      import('shiki/langs/sql.mjs'),
+      import('shiki/langs/yaml.mjs'),
+      import('shiki/langs/go.mjs'),
+      import('shiki/langs/rust.mjs'),
+    ]),
+  ])
+  const highlighter = await createHighlighterCore({
+    engine: createOnigurumaEngine(wasm),
+    themes: [theme.default],
+    langs: langs.map((lang) => lang.default),
+  })
   const base = createParser(highlighter, { theme: 'github-light' })
   // Unknown languages must degrade to plain text, not crash the editor.
   readyParser = (options) => {

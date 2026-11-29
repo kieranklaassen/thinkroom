@@ -8,29 +8,29 @@ import ts from 'typescript'
 
 // The heavy packages are replaced by stubs that record being loaded; a `?n`
 // query on an app module gives each test its own fresh module state.
-const loads = (globalThis.richBlockLoads = { shiki: 0, excalidraw: 0, canvas: 0, shikiFails: false, sketchFails: false })
+const loads = (globalThis.richBlockLoads = { shiki: 0, shikiParts: [], excalidraw: 0, canvas: 0, shikiFails: false, sketchFails: false })
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
 const STUBS = {
-  shiki: stub(`export const createHighlighter = async () => {
-    const loads = globalThis.richBlockLoads
-    loads.shiki += 1
-    // As in a browser: an import that failed once fails for good.
-    if (!navigator.onLine) loads.shikiFails = true
-    if (loads.shikiFails) throw new Error('remembered failure')
-    return {}
-  }`),
+  'shiki/core': stub('export const createHighlighterCore = async () => ({})'),
+  'shiki/engine/oniguruma': stub('export const createOnigurumaEngine = async () => ({})'),
   '@milkdown/plugin-highlight/shiki': stub(`export const createParser = () => () => ['colored']`),
   '@excalidraw/excalidraw': stub(''),
   './excalidraw_canvas': stub(''),
 }
-const COUNTED = { '@excalidraw/excalidraw': 'excalidraw', './excalidraw_canvas': 'canvas' }
+const COUNTED = { 'shiki/core': 'shiki', '@excalidraw/excalidraw': 'excalidraw', './excalidraw_canvas': 'canvas' }
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (COUNTED[specifier]) {
       loads[COUNTED[specifier]] += 1
-      if (!navigator.onLine) loads.sketchFails = true
-      if (loads.sketchFails) throw new Error('remembered failure')
+      // As in a browser: an import that failed once fails for good.
+      const fails = COUNTED[specifier] === 'shiki' ? 'shikiFails' : 'sketchFails'
+      if (!navigator.onLine) loads[fails] = true
+      if (loads[fails]) throw new Error('remembered failure')
+    }
+    if (/^shiki\/(langs|themes|wasm)/.test(specifier)) {
+      loads.shikiParts.push(specifier)
+      return { url: stub('export default []'), shortCircuit: true }
     }
     if (STUBS[specifier]) return { url: STUBS[specifier], shortCircuit: true }
     if (/^\.\.?\//.test(specifier) && context.parentURL?.startsWith('file:')) {
@@ -81,7 +81,7 @@ const runIdle = () => idle.forEach(({ callback }) => callback())
 let instance = 0
 const fresh = async () => {
   instance += 1
-  Object.assign(loads, { shiki: 0, excalidraw: 0, canvas: 0, shikiFails: false, sketchFails: false })
+  Object.assign(loads, { shiki: 0, shikiParts: [], excalidraw: 0, canvas: 0, shikiFails: false, sketchFails: false })
   connection.onLine = true
   online.clear()
   onLoad.clear()
@@ -126,6 +126,16 @@ test('warming the highlighter twice loads it once', async () => {
   warmHighlighter()
   await settle()
   assert.deepEqual([loads.shiki, loads.excalidraw, loads.canvas], [1, 0, 0])
+})
+
+test('grammars, theme and engine are requested without waiting for the highlighter core', async () => {
+  const { warmHighlighter } = await fresh()
+  loads.shikiFails = true // the core never arrives
+  warmHighlighter()
+  await settle()
+  assert.ok(loads.shikiParts.includes('shiki/wasm'))
+  assert.ok(loads.shikiParts.includes('shiki/themes/github-light.mjs'))
+  assert.ok(loads.shikiParts.includes('shiki/langs/ruby.mjs'))
 })
 
 test('the first code block loads the highlighter once and colors when it is ready', async () => {
@@ -355,7 +365,7 @@ const resolveModule = (specifier, importer) => {
   return file
 }
 
-test('the document page imports no drawing tools, and shiki only in the highlighter', () => {
+test('the document page imports no drawing tools and no shiki', () => {
   const files = new Set(['pages/documents/show.tsx'])
   const heavy = []
   for (const file of files) {
@@ -366,6 +376,6 @@ test('the document page imports no drawing tools, and shiki only in the highligh
     }
   }
   assert.ok(files.has('editor/milkdown_editor.tsx'), 'the walk missed the editor')
-  // The entry itself; it loads grammars and themes on demand.
-  assert.deepEqual(heavy, ['editor/highlighter.ts: shiki'])
+  assert.ok(files.has('editor/highlighter.ts'), 'the walk missed the highlighter')
+  assert.deepEqual(heavy, [])
 })
