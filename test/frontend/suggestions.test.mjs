@@ -253,6 +253,7 @@ test('spacing and line breaks do not stop a quote from matching its rendered tex
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', '**first second**'), { from: 0, to: 14 })
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', 'first second'), { from: 0, to: 14 })
   assert.deepEqual(target('a![i](/i.png)b\n\nEnd.', '**a**![i](/i.png)b'), { from: 0, to: 5 })
+  assert.deepEqual(target('On a![i](/i.png)b day', '**a**![i](/i.png)b'), { from: 4, to: 7 })
   assert.deepEqual(target('On alpha beta day', '**alpha**   beta'), { from: 4, to: 14 })
 })
 
