@@ -203,7 +203,7 @@ test('running is blocked, with the reason, when it would not work', () => {
 test('an error is shown in place of the notice, and can be dismissed', () => {
   const panel = open({ error: 'Run failed.', notice: 'Queued.' })
   const shown = all(panel.render()).filter((node) => named(node, 'compound-notice'))
-  assert.deepEqual(shown.map((node) => [node.props.role, textOf(node)]), [['alert', 'Run failed.×']])
+  assert.deepEqual(shown.map((node) => [node.props.role, node.props.className, textOf(node)]), [['alert', 'compound-notice compound-notice--error', 'Run failed.×']])
   panel.find('compound-notice-dismiss').onClick()
   assert.deepEqual(panel.calls, [['onDismissError']])
 })
@@ -233,7 +233,7 @@ test('a notice without an error is shown as a status, and can be dismissed', () 
 test('a pack error is shown by the add form, and is dismissed on its own', () => {
   const panel = open({ packError: 'No such repository.' })
   const shown = all({ props: panel.find('compound-packs-footer') }).filter((node) => named(node, 'compound-notice'))
-  assert.deepEqual(shown.map((node) => [node.props.role, textOf(node)]), [['alert', 'No such repository.×']])
+  assert.deepEqual(shown.map((node) => [node.props.role, node.props.className, textOf(node)]), [['alert', 'compound-notice compound-notice--error', 'No such repository.×']])
   panel.find('compound-notice-dismiss').onClick()
   assert.deepEqual(panel.calls, [['onDismissPackError']])
 })
@@ -319,4 +319,32 @@ test('a reviewer shows its run only until it finished, and counts findings only 
   })
   const states = all(panel.render()).filter((node) => named(node, 'compound-reviewer-state')).map(textOf)
   assert.deepEqual(states, ['Reviewing…1', ''])
+})
+
+test('a pack is described by its source, and by its version and fetch when known', () => {
+  const pack = { id: 3, display_name: 'Pack', source_locator: 'owner/repo', source_sha: 'abcdef', short_sha: 'abc', lenses: [] }
+  const meta = (rest) => {
+    const { title, children } = open({ packs: [{ ...pack, ...rest }] }).find('compound-pack-meta')
+    return [title, textOf({ props: { children } })]
+  }
+  assert.deepEqual(meta({ version: null, fetched_at: null }), ['owner/repo at abcdef', 'owner/repo · abc'])
+  assert.deepEqual(meta({ version: '1.2', fetched_at: new Date().toISOString() }), ['owner/repo at abcdef, fetched just now', 'owner/repo · 1.2 · abc'])
+})
+
+test('a reviewer shows its colour, its origin and whether it is off', () => {
+  const panel = open({ lenses: [lens('Hook', { color: 2 }), lens('Cut', { enabled: false, origin: 'sidecar' })] })
+  const rows = all(panel.render()).filter((node) => named(node, 'compound-reviewer'))
+  assert.deepEqual(rows.map((row) => [named(row, 'is-off'), row.props.style['--cw-color'], panel.find('compound-reviewer-main', row).title]), [
+    [false, 'var(--cw-2)', 'About Hook (Thinkroom-curated questions)'],
+    [true, 'var(--cw-1)', 'About Cut (pack-defined questions)'],
+  ])
+})
+
+test('findings keep the order of the pass, and changed ones are marked', () => {
+  const panel = open({ pass: pass({ findings: [finding(2), finding(1), finding(3)] }), changedIds: new Set([1]) })
+  panel.expand('Hook')
+  const shown = all(panel.render()).filter((node) => named(node, 'compound-finding'))
+  assert.deepEqual(shown.map((node) => [textOf(panel.find('compound-finding-note', node)), named(node, 'is-changed')]), [
+    ['note 2', false], ['note 1', true], ['note 3', false],
+  ])
 })
