@@ -30,7 +30,6 @@ class Comment < ApplicationRecord
   end
 
   def as_props
-    slice(:id, :author_name, :author_kind, :body, :anchor_text)
-      .merge(resolved: resolved_at.present?, created_at: created_at.iso8601)
+    { id:, author_name:, author_kind:, body:, anchor_text:, resolved: resolved_at.present?, created_at: created_at.iso8601 }
   end
 end

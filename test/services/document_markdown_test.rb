@@ -62,6 +62,8 @@ class DocumentMarkdownTest < ActiveSupport::TestCase
       assert_includes html, "|---|"
     end
     assert_no_match(/<table/, DocumentMarkdown.to_html(table(1_001).gsub("\n", "\r"), **OPTIONS))
+    assert_no_match(/<table/, DocumentMarkdown.to_html(table(1_001).gsub("\n", " \t\n"), **OPTIONS))
+    assert_no_match(/<table/, DocumentMarkdown.to_html(table(1_001).chomp.gsub("|\n", "\n"), **OPTIONS))
   end
 
   test "tables of very many cells show as text" do
