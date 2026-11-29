@@ -215,6 +215,17 @@ test('a switch and Remove act on their own reviewer and pack', () => {
   assert.deepEqual(panel.calls, [['onToggleLens', 3, 'Cut'], ['onRemovePack', 3]])
 })
 
+test('with several packs, a switch and Remove act on the pack they are in', () => {
+  const pack = (id, key) => ({ id, display_name: `Pack ${id}`, source_locator: 'owner/repo', source_sha: 'abc', short_sha: 'abc', lenses: [lens(key)] })
+  const panel = open({ packs: [pack(3, 'Hook'), pack(5, 'Cut')] })
+  const labelled = (label) => all(panel.render()).find(({ props }) => props['aria-label'] === label).props
+  labelled('Cut reviewer').onChange()
+  labelled('Remove Pack 5').onClick()
+  labelled('Hook reviewer').onChange()
+  labelled('Remove Pack 3').onClick()
+  assert.deepEqual(panel.calls, [['onToggleLens', 5, 'Cut'], ['onRemovePack', 5], ['onToggleLens', 3, 'Hook'], ['onRemovePack', 3]])
+})
+
 test('while packs are changing nothing else can change them', () => {
   const panel = open({ packBusy: true })
   assert.deepEqual(all(panel.render()).filter(({ props }) => props.role === 'switch').map(({ props }) => props.disabled), [true, true])
