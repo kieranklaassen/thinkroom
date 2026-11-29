@@ -105,7 +105,7 @@ class Suggestion < ApplicationRecord
   # Api::DocsController#update).
   #
   # Deliberately a plain substring containment check, not the client's fuzzy
-  # matchQuotedText matching (app/frontend/editor/suggestions.ts) — a false
+  # matchQuotedText matching (app/frontend/editor/suggestions/quote_match.ts) — a false
   # "still matches" here is harmless: the existing client-side applicability
   # check will independently report it missing/ambiguous, same as today.
   # Suggestions with a blank `replaces` (general/anchor-only) have no target
