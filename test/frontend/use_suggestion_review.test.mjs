@@ -8,10 +8,13 @@ const runtime = { slots: [], cursor: 0 }
 globalThis.suggestionReviewRuntime = runtime
 runtime.useState = (initial) => {
   const slot = runtime.cursor++
-  if (!(slot in runtime.slots)) runtime.slots[slot] = typeof initial === 'function' ? initial() : initial
-  return [runtime.slots[slot], (value) => {
-    runtime.slots[slot] = typeof value === 'function' ? value(runtime.slots[slot]) : value
-  }]
+  if (!(slot in runtime.slots)) {
+    const state = { value: typeof initial === 'function' ? initial() : initial }
+    state.set = (value) => { state.value = typeof value === 'function' ? value(state.value) : value }
+    runtime.slots[slot] = state
+  }
+  const { value, set } = runtime.slots[slot]
+  return [value, set]
 }
 runtime.useMemo = (make, deps) => {
   const slot = runtime.cursor++
@@ -56,7 +59,10 @@ const STUBS = {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('use_suggestion_review.ts') && STUBS[specifier]) return { url: STUBS[specifier], shortCircuit: true }
+    if (context.parentURL?.includes('/pages/documents/')) {
+      if (STUBS[specifier]) return { url: STUBS[specifier], shortCircuit: true }
+      if (specifier.startsWith('./')) return nextResolve(`${specifier}.ts`, context)
+    }
     return nextResolve(specifier, context)
   },
 })
@@ -376,11 +382,11 @@ test('an accept asked for while no editor is there sends nothing', () => {
 })
 
 test('a card says who suggests what', () => {
-  runtime.inline = [tracked({ deletedText: 'old' }), tracked({ id: 's2', author: '', insertedText: '', deletedText: 'gone', from: 90, to: 900 })]
+  runtime.inline = [tracked(), tracked({ id: 's2', author: '', insertedText: '', deletedText: 'gone', from: 90, to: 900 })]
   runtime.ranges.set('old 1', { from: 1, to: 4 })
   const page = open([suggestion(1, { intent: 'Shorter' }), suggestion(2, { author_kind: 'human', author_name: 'Lin' })])
   assert.deepEqual(page.render().items.map(({ accept: _accept, reject: _reject, ...shown }) => shown), [
-    { key: 'inline-s1', authorName: 'Grace', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: 'old', newText: 'new', canResolve: true, inline: true, markerTitle: '✎ Grace suggested an edit', range: { from: 3, to: 7 } },
+    { key: 'inline-s1', authorName: 'Grace', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: null, newText: 'new', canResolve: true, inline: true, markerTitle: '✎ Grace suggested an edit', range: { from: 3, to: 7 } },
     { key: 'inline-s2', authorName: 'Someone', chipKind: 'human', glyph: '✎', intent: 'Suggested edit', oldText: 'gone', newText: null, canResolve: true, inline: true, markerTitle: '✎ Someone suggested an edit', range: { from: 90, to: 100 } },
     { key: 'row-1', authorName: 'Scout', chipKind: 'agent', glyph: '✦', intent: 'Shorter', oldText: 'old 1', newText: 'New.', canResolve: true, inline: false, markerTitle: '✦ Scout — Shorter', range: { from: 1, to: 4 } },
     { key: 'row-2', authorName: 'Lin', chipKind: 'human', glyph: null, intent: null, oldText: 'old 2', newText: 'New.', canResolve: true, inline: false, markerTitle: 'Lin', range: null },
@@ -470,7 +476,7 @@ test('accept all without an editor, or without stored suggestions, does nothing'
 
 test('accept all reports what it skipped with what it returned or could not restore', async () => {
   const notices = []
-  for (const restored of [true, false]) {
+  for (const restored of [[true, true], [false, false], [true, false]]) {
     Object.assign(runtime, { slots: [], requests: [], reloads: [] })
     runtime.blocked.set(1, 'missing')
     runtime.unmergeable.add(2).add(3)
@@ -478,7 +484,7 @@ test('accept all reports what it skipped with what it returned or could not rest
     const { done, request } = acceptAll(page)
     await answer(request, true, granted(2, 3))
     assert.deepEqual([reopens().map(({ body }) => body), runtime.reloads], [[{ by: 'Ada' }, { by: 'Ada' }], []])
-    for (const reopen of reopens()) await answer(reopen, restored)
+    for (const [index, reopen] of reopens().entries()) await answer(reopen, restored[index])
     await done
     const { onFinish: _onFinish, ...reload } = runtime.reloads[0]
     assert.deepEqual(reload, RELOAD)
@@ -488,6 +494,7 @@ test('accept all reports what it skipped with what it returned or could not rest
   assert.deepEqual(notices, [
     `${skipped} 2 suggestions changed before merging and returned to pending.`,
     `${skipped} 2 suggestions could not be restored to pending after the document changed. Refresh before reviewing again.`,
+    `${skipped} 1 suggestion could not be restored to pending after the document changed. Refresh before reviewing again.`,
   ])
 })
 
@@ -526,4 +533,23 @@ test('each failure is logged with what failed', async () => {
     await done
     assert.deepEqual([warnings().at(-1), runtime.reloads], [said, []])
   }
+})
+
+test('an editor that went away during accept all is not logged as a failed merge', async () => {
+  const page = open([suggestion(1)])
+  const { done, request } = acceptAll(page)
+  page.handleRef.current = null
+  await answer(request, true, granted(1))
+  await answer(reopens()[0], true)
+  await done
+  assert.deepEqual(warnings(), [])
+})
+
+test('a suggestion is resolved under the name the reader goes by now', () => {
+  const page = open([suggestion(1)])
+  page.render()
+  page.identityName = 'Lin'
+  page.item(1).accept()
+  page.item(1).reject()
+  assert.deepEqual(runtime.visits.map(({ data }) => data), [{ by: 'Lin' }, { by: 'Lin' }])
 })
