@@ -7,7 +7,6 @@ class DocumentPreviewHtml
     SIGNED_BLOB_SRC = %r{\A/rails/active_storage/blobs/(?:redirect|proxy)/([^/]+)/}
 
     class << self
-      # The signed blob id of an uploaded image that still needs a size.
       def signed_id(img)
         src = img["src"]
         return if src.nil? || img["width"].present? || img["class"]&.include?("ProseMirror-separator")

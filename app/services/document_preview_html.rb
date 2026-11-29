@@ -6,7 +6,7 @@
 #
 # Parity contract: every block this preview emits must occupy exactly the box
 # the live editor's DOM will occupy, or the swap reads as a flicker/jump.
-# The transforms below exist to close measured mismatches:
+# The transforms exist to close measured mismatches:
 #   - Commonmarker's "\n" after <br> renders as a phantom line under
 #     white-space: break-spaces (ProseMirror emits no such text node).
 #   - ProseMirror appends a separator + trailing break line after a block

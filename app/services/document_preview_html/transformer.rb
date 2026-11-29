@@ -74,7 +74,6 @@ class DocumentPreviewHtml
       return if !@is_html && Sketches.replace_fence(pre, interactive: @sketch_interactive)
 
       mermaid = pre["data-language"] == "mermaid"
-      # A Mermaid source that is about to be removed needs no transform.
       transform_children(pre, false, in_table) if (!mermaid || @editable) && pre.child
       Mermaid.replace_pre(pre, hints: @hints, editable: @editable) if mermaid
     end

@@ -483,6 +483,13 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
       assert_includes html, "mermaid-diagram"
       refute_includes html, "min-height", height.inspect
     end
+
+    [ nil, [], { "mermaid" => nil }, { "mermaid" => [ hash, 240 ] } ].each do |render_hints|
+      html = DocumentPreviewHtml.call(format: "markdown", content: "```mermaid\ngraph TD\n```", render_hints:)
+
+      assert_includes html, "mermaid-diagram"
+      refute_includes html, "min-height", render_hints.inspect
+    end
   end
 
   test "reserves an image's box only when its link verifies and its size is known" do
@@ -504,6 +511,8 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     assert_equal [ "640", "360" ], size.(path, "sized")
     assert_equal [ "640", "360" ], size.(path.sub("redirect", "proxy"), "proxied")
     assert_equal [ nil, nil ], size.(path.sub(blob.signed_id, "tampered"), "unverified")
+    other_purpose = ActiveStorage.verifier.generate(blob.id, purpose: :other)
+    assert_equal [ nil, nil ], size.(path.sub(blob.signed_id, other_purpose), "other purpose")
   end
 
   test "counts each editable Mermaid pair once and a blank preview as nothing" do

@@ -1,6 +1,4 @@
 class DocumentPreviewHtml
-  # Top-level blocks as the editor's doc.childCount sees them: see
-  # DocumentPreviewHtml.block_count.
   module BlockCount
     # Milkdown's trailing plugin appends an empty paragraph whenever the last
     # block is neither a paragraph nor a heading, so the editor holds one block
