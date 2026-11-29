@@ -90,6 +90,9 @@ function staticResult(
   return textResult({ text, viewer_context: options.viewerContext ?? null })
 }
 
+type Failure = { error: string; [key: string]: unknown }
+type Outcome<T> = { value: T } | Failure
+
 async function requestResult(
   tool: WebmcpRequestTool,
   args: Record<string, unknown>,
@@ -98,15 +101,39 @@ async function requestResult(
   const { request } = tool
 
   // Identity gate first: no network request is made without a name (R9).
-  let agentName: string | null = null
-  if (request.agent_identity === 'required') {
-    agentName = typeof args.agent_name === 'string' ? args.agent_name.trim() : ''
-    if (!agentName) return errorResult({ error: IDENTITY_ERROR })
-  }
+  const agentName = resolveAgentName(request, args)
+  if ('error' in agentName) return errorResult(agentName)
 
   const url = resolveUrl(request.url, request.path_params, args)
   if ('error' in url) return errorResult(url)
 
+  const init = buildInit(tool, args, agentName.value)
+  if ('error' in init) return errorResult(init)
+
+  const answer = await send(url.value, request.method, init.value, options.signal)
+  if ('error' in answer) return errorResult(answer)
+
+  const { response, text } = answer.value
+  return response.ok
+    ? successResult(text, tool, options)
+    : failureResult(response.status, text, request)
+}
+
+/** The trimmed name a write is attributed to, or `null` for a tool that takes none. */
+function resolveAgentName(
+  request: WebmcpRequest,
+  args: Record<string, unknown>,
+): Outcome<string | null> {
+  if (request.agent_identity !== 'required') return { value: null }
+  const name = typeof args.agent_name === 'string' ? args.agent_name.trim() : ''
+  return name ? { value: name } : { error: IDENTITY_ERROR }
+}
+
+function buildInit(
+  tool: WebmcpRequestTool,
+  args: Record<string, unknown>,
+  agentName: string | null,
+): Outcome<RequestInit> {
   const headers = new Headers({ Accept: 'application/json' })
   if (agentName !== null) {
     try {
@@ -114,77 +141,88 @@ async function requestResult(
     } catch {
       // Header values are ByteStrings; a name outside Latin-1 (an emoji, say)
       // throws here rather than on the wire.
-      return errorResult({
+      return {
         error: 'agent_name must use ASCII characters so it can travel in the X-Agent-Name header.',
-      })
+      }
     }
   }
 
   const init: RequestInit = {
-    method: request.method,
+    method: tool.request.method,
     headers,
     // The browser session grants no authorship: every write is attributed to
     // the named agent, never to the viewer, and the API stays Bearer-only.
     credentials: 'omit',
   }
 
-  if (request.method === 'POST') {
+  if (tool.request.method === 'POST') {
     const body = buildBody(tool, args)
-    if ('error' in body) return errorResult(body)
+    if ('error' in body) return body
     headers.set('Content-Type', 'application/json')
     init.body = JSON.stringify(body.value)
   }
+  return { value: init }
+}
 
+/** Fetches and reads the whole body under one `CALL_TIMEOUT_MS` limit. */
+async function send(
+  url: string,
+  method: WebmcpRequest['method'],
+  init: RequestInit,
+  callerSignal?: AbortSignal,
+): Promise<Outcome<{ response: Response; text: string }>> {
   const timeout = new AbortController()
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, timeout.signal])
-    : timeout.signal
-  init.signal = signal
-  if (signal.aborted) return errorResult({ error: 'cancelled' })
+  const signal = callerSignal ? AbortSignal.any([callerSignal, timeout.signal]) : timeout.signal
+  if (signal.aborted) return { error: 'cancelled' }
   const timer = setTimeout(() => timeout.abort(), CALL_TIMEOUT_MS)
 
-  let response: Response
-  let text: string
+  let response: Response | undefined
   try {
-    try {
-      response = await fetch(url.value, init)
-    } catch (error) {
-      if (signal.aborted) throw error
-      return errorResult(unanswered(request.method, 'unreachable', errorMessage(error)))
-    }
-    text = await response.text()
+    response = await fetch(url, { ...init, signal })
+    return { value: { response, text: await response.text() } }
   } catch (error) {
-    if (!signal.aborted) return errorResult(unanswered(request.method, errorMessage(error)))
-    // The combined signal keeps the reason of whichever abort came first. The
-    // thrown value cannot tell them apart: callers pick their own reason.
-    if (signal.reason === timeout.signal.reason) return errorResult(timedOut(request.method))
-    return errorResult(unanswered(request.method, 'cancelled'))
+    if (signal.aborted) {
+      // The combined signal keeps the reason of whichever abort came first. The
+      // thrown value cannot tell them apart: callers pick their own reason.
+      return signal.reason === timeout.signal.reason
+        ? timedOut(method)
+        : unanswered(method, 'cancelled')
+    }
+    return response
+      ? unanswered(method, errorMessage(error))
+      : unanswered(method, 'unreachable', errorMessage(error))
   } finally {
     clearTimeout(timer)
   }
+}
 
+function successResult(
+  text: string,
+  tool: WebmcpRequestTool,
+  options: ExecuteOptions,
+): WebmcpResult {
   const parsed = parseJson(text)
-  const body = parsed.ok ? parsed.value : undefined
+  // JSON.stringify explicitly: a bare JSON string body must stay quoted
+  // rather than pass through verbatim like static text does.
+  const success: unknown = parsed.ok ? parsed.value : { body: text }
+  if (!tool.include_viewer_context) return textResult(JSON.stringify(success))
+  const viewer_context = options.viewerContext ?? null
+  return textResult(
+    JSON.stringify(
+      isPlainObject(success) ? { ...success, viewer_context } : { body: success, viewer_context },
+    ),
+  )
+}
 
-  if (response.ok) {
-    // JSON.stringify explicitly: a bare JSON string body must stay quoted
-    // rather than pass through verbatim like static text does.
-    const success: unknown = parsed.ok ? body : { body: text }
-    if (!tool.include_viewer_context) return textResult(JSON.stringify(success))
-    const viewer_context = options.viewerContext ?? null
-    return textResult(
-      JSON.stringify(
-        isPlainObject(success) ? { ...success, viewer_context } : { body: success, viewer_context },
-      ),
-    )
-  }
-
+function failureResult(status: number, text: string, request: WebmcpRequest): WebmcpResult {
+  const parsed = parseJson(text)
   // A non-JSON body (proxy HTML, empty 502) is wrapped as a string so it is
   // never spread into character-indexed keys.
+  const body = parsed.ok ? parsed.value : text
   const failure: Record<string, unknown> = isPlainObject(body)
-    ? { status: response.status, ...body }
-    : { status: response.status, body: parsed.ok ? body : text }
-  if (response.status === 429 && typeof request.rate_limit_window_seconds === 'number') {
+    ? { status, ...body }
+    : { status, body }
+  if (status === 429 && typeof request.rate_limit_window_seconds === 'number') {
     // Upper bound only: the server uses fixed windows per IP, and a client
     // lockout would over-block for the whole window after one 429 (R15).
     failure.retry_after_seconds = request.rate_limit_window_seconds
@@ -192,7 +230,7 @@ async function requestResult(
   return errorResult(failure)
 }
 
-function timedOut(method: WebmcpRequest['method']): Record<string, unknown> {
+function timedOut(method: WebmcpRequest['method']): Failure {
   const seconds = CALL_TIMEOUT_MS / 1000
   return {
     ...unanswered(method, 'timed out', `No complete response within ${seconds} seconds.`),
@@ -205,15 +243,13 @@ function unanswered(
   method: WebmcpRequest['method'],
   error: string,
   reason?: string,
-): Record<string, unknown> {
+): Failure {
   if (method !== 'POST') return reason ? { error, detail: reason } : { error }
   const warning = 'The write may still have been applied; check before retrying.'
   if (!reason) return { error, detail: warning }
   const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`
   return { error, detail: `${sentence} ${warning}` }
 }
-
-type Outcome<T> = { value: T } | { error: string; [key: string]: unknown }
 
 /**
  * Enforces R11 before any path substitution, then fills `:name` placeholders
