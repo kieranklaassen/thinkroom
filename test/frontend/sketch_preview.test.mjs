@@ -67,8 +67,8 @@ test('draws closed shapes inside their box', () => {
   assert.equal(shapes({ ...box, ...styled, type: 'rectangle' }), rect)
   assert.equal(shapes({ ...box, ...styled, type: 'frame' }), rect)
   assert.equal(
-    shapes({ ...box, ...styled, width: -100, type: 'ellipse' }),
-    `<ellipse cx="-40" cy="40" rx="50" ry="20" ${PAINT}></ellipse>`,
+    shapes({ ...box, ...styled, width: -100, height: -40, type: 'ellipse' }),
+    `<ellipse cx="-40" cy="0" rx="50" ry="20" ${PAINT}></ellipse>`,
   )
   assert.equal(
     shapes({ ...box, ...styled, type: 'diamond' }),
@@ -95,6 +95,9 @@ test('gives an arrow a head along its last segment', () => {
   assert.equal(line, '10,110 10,20 110,20')
   assert.equal(rounded(head), `<polyline points="99.77,26.27 110,20 99.77,13.73" ${LINE}></polyline>`)
   assert.deepEqual(others, [])
+  // Down and to the right at 45 degrees: the barbs mirror each other across the line.
+  const diagonal = heads({ points: [[0, 10], [30, 40]] }).heads[0]
+  assert.match(rounded(diagonal), /points="28.33,57.20 40,60 37.20,48.33"/)
   const thin = heads({ points: [[0, 0], [100, 0]], strokeWidth: 1 }).heads[0]
   assert.match(rounded(thin), /points="103.18,24.18 110,20 103.18,15.82"/)
   assert.deepEqual(heads({ points: [[0, 0]] }).heads, [])
@@ -143,8 +146,10 @@ test('frames the live elements in order, padded and no smaller than the minimum'
   const viewBox = (element) => renderSketchPreview(scene([element])).getAttribute('viewBox')
   assert.equal(viewBox({ ...box, width: 1, height: 1 }), '-14 -4 240 140')
   // A quarter turn swaps the box's sides around its center.
-  const turned = viewBox({ x: 0, y: 0, width: 400, height: 200, angle: Math.PI / 2 }).split(' ').map(Number)
-  assert.deepEqual(turned.map(Math.round), [76, -124, 248, 448])
+  const turned = (angle) => viewBox({ x: 0, y: 0, width: 400, height: 200, angle }).split(' ').map(Number).map(Math.round)
+  assert.deepEqual(turned(Math.PI / 2), [76, -124, 248, 448])
+  assert.deepEqual(turned(-Math.PI / 2), [76, -124, 248, 448])
+  assert.deepEqual(turned((3 * Math.PI) / 4), [-36, -136, 472, 472])
 })
 
 test('labels a sketch with nothing to measure', () => {
