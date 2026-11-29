@@ -100,6 +100,13 @@ test('a replacement is attributed, saved to its own document, and returns what i
   })
 })
 
+test('a replacement is attributed to at most the 255 characters a name may have', async () => {
+  const author = 'a'.repeat(255)
+  await run({ agent_name: ` ${author}b` })
+  const [[, , replacement], [, snapshot]] = runtime.calls
+  assert.deepEqual([replacement.author, snapshot.agentName], [author, author])
+})
+
 test('previous content too long to return whole is cut and says so', async () => {
   runtime.outcome = { previous: 'a'.repeat(256 * 1024), title: null }
   const whole = await run()

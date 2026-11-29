@@ -21,7 +21,7 @@ const RESOLVE = {
 async function call(t, request, args = {}) {
   const requests = []
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    requests.push({ url, body: init.body && JSON.parse(init.body), agent: init.headers.get('X-Agent-Name') })
+    requests.push({ url, body: init.body && JSON.parse(init.body), agent: init.headers.get('X-Agent-Name'), credentials: init.credentials })
     return new Response('{"ok":true}')
   })
   const location = Object.getOwnPropertyDescriptor(globalThis, 'location')
@@ -40,10 +40,12 @@ async function call(t, request, args = {}) {
   }
 }
 
-test('an id fills its place in the path and only declared fields are sent', async (t) => {
+test('an id fills its place in the path and only declared fields are sent, without cookies', async (t) => {
   for (const id of [12, '12']) {
     const { requests } = await call(t, RESOLVE, { id, body: 'Done', title: 'Other' })
-    assert.deepEqual(requests, [{ url: `${ORIGIN}/api/docs/demo/comments/12/resolve`, body: { body: 'Done' }, agent: 'Scout' }])
+    assert.deepEqual(requests, [{
+      url: `${ORIGIN}/api/docs/demo/comments/12/resolve`, body: { body: 'Done' }, agent: 'Scout', credentials: 'omit',
+    }])
   }
 })
 

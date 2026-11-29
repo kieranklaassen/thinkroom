@@ -42,7 +42,7 @@ const STUBS = {
     export const useCallback = (callback, deps) => r.useMemo(() => callback, deps)
   `),
   '@ruby-native/react': stub('export const nativeHaptic = () => ({})'),
-  '../lib/use_dismissable': stub('export const useDismissable = (open, close) => { r.row.dismiss = open ? close : null }'),
+  '../lib/use_dismissable': stub('export const useDismissable = (open, close, inside) => { Object.assign(r.row, { dismiss: open ? close : null, inside }) }'),
 }
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -60,7 +60,9 @@ registerHooks({
 const { SwipeRow } = await import('../../app/frontend/components/swipe_row.tsx')
 
 const rows = []
+let capture
 beforeEach(() => {
+  capture = () => {}
   // Leaving the page runs every row's cleanups, so no row stays the open one.
   for (const { slots } of rows.splice(0)) for (const slot of slots) slot?.cleanup?.()
 })
@@ -76,7 +78,7 @@ function mount(slug, props = {}) {
   }
   const content = () => render().props.children[1].props
   const drag = (...points) => {
-    content().onPointerDown({ clientX: 200, clientY: 100, pointerId: 1, currentTarget: { setPointerCapture() {} } })
+    content().onPointerDown({ clientX: 200, clientY: 100, pointerId: 1, currentTarget: { setPointerCapture: (id) => capture(id) } })
     for (const [x, y] of points) content().onPointerMove({ clientX: 200 + x, clientY: 100 + y })
   }
   render()
@@ -93,6 +95,7 @@ function mount(slug, props = {}) {
     offset: () => content().style.transform,
     action: () => render().props.children[0].props.children.props,
     dismiss: () => row.dismiss('outside'),
+    inside: () => row.inside,
     cancel: () => content().onPointerCancel(),
     // Whether a click reaches the link inside the row.
     click: () => {
@@ -163,6 +166,32 @@ test('a tap on an open row closes it instead of following the link', () => {
   assert.equal(row.click(), true)
 })
 
+test('an open row follows the finger from where it is, and closes from halfway', () => {
+  const row = mount('a')
+  row.swipe([-80, 0])
+  for (const [x, offset] of [[30, -58], [-30, -88], [43, -45]]) {
+    row.drag([x, 0])
+    assert.equal(row.offset(), `translateX(${offset}px)`)
+    row.swipe([x, 0])
+    assert.equal(row.isOpen(), true)
+    assert.equal(row.offset(), 'translateX(-88px)')
+  }
+  row.swipe([44, 0])
+  assert.equal(row.isOpen(), false)
+  assert.equal(row.offset(), undefined)
+})
+
+test('a swipe captures its pointer, and goes on where it cannot', () => {
+  const captured = []
+  capture = (id) => captured.push(id)
+  const row = mount('a')
+  row.swipe([-80, 0])
+  assert.deepEqual(captured, [1])
+  capture = () => { throw new Error('no such pointer') }
+  row.swipe([80, 0])
+  assert.equal(row.isOpen(), false)
+})
+
 test('opening a row closes the one that was open', () => {
   const first = mount('a')
   const second = mount('b')
@@ -181,6 +210,9 @@ test('a failed delete and a tap outside disarm the row', () => {
   row.render({ closeSignal: 1 })
   assert.equal(row.isOpen(), false)
   row.swipe([-80, 0])
+  // Outside is outside the whole row, so its Delete button still counts as inside.
+  assert.equal(row.inside().length, 1)
+  assert.equal(row.inside()[0], row.render().props.ref)
   row.dismiss()
   assert.equal(row.isOpen(), false)
   assert.equal(row.offset(), undefined)

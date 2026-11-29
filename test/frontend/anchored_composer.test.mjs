@@ -51,7 +51,11 @@ const { AnchoredComposer } = await import('../../app/frontend/components/anchore
 // Browsers match a listener's capture flag given as a boolean; Node 22's
 // removeEventListener reads it only from an options object.
 class BrowserWindow extends EventTarget {
-  addEventListener(type, listener, capture) { super.addEventListener(type, listener, { capture }) }
+  captures = []
+  addEventListener(type, listener, capture) {
+    this.captures.push([type, capture])
+    super.addEventListener(type, listener, { capture })
+  }
   removeEventListener(type, listener, capture) { super.removeEventListener(type, listener, { capture }) }
 }
 
@@ -101,6 +105,8 @@ const key = (key, held = {}) => find(render(), 'textarea').props.onKeyDown({ key
 
 test('a click outside dismisses the composer only while nothing is typed', () => {
   render()
+  // Seen before anything on the page can stop it.
+  assert.deepEqual(window.captures, [['pointerdown', true]])
   press(INSIDE)
   assert.deepEqual(events, [])
   type('Half a thought')
@@ -130,7 +136,7 @@ test('a comment is sent trimmed, once per submit, and never blank', () => {
   assert.equal(prevented, 2)
 })
 
-test('Enter makes a line, Cmd or Ctrl+Enter sends, and Escape cancels', () => {
+test('Enter makes a line, Cmd or Ctrl+Enter sends, and Escape or Cancel cancels', () => {
   type('Note')
   key('Enter')
   assert.deepEqual(events, [])
@@ -140,6 +146,11 @@ test('Enter makes a line, Cmd or Ctrl+Enter sends, and Escape cancels', () => {
   events = []
   key('Escape')
   assert.deepEqual(events, ['cancel'])
+  const cancel = nodes(render()).find(({ props }) => props.children === 'Cancel')
+  // Any other type would submit the form.
+  assert.equal(cancel.props.type, 'button')
+  cancel.props.onClick()
+  assert.deepEqual(events, ['cancel', 'cancel'])
 })
 
 test('losing the quoted text keeps the draft and says so', () => {
