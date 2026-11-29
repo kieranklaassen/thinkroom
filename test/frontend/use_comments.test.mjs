@@ -326,6 +326,7 @@ test('a refused comment can be retried at once, and an uncertain one only after 
   assert.equal(runtime.visits.length, 2)
   answerCheck([COMMENT])
   const { failedComment, checkingComment } = page.render()
+  assert.equal(failedComment.uncertain, true)
   assert.deepEqual([failedComment.checkedMissing, failedComment.message, failedComment.body, checkingComment], [true, UNSAVED, 'My draft', false])
   page.render().retryFailedComment()
   assert.equal(runtime.visits[2].kind, 'post')
@@ -404,6 +405,21 @@ test('resolving marks only its comment, and asks once', () => {
   assert.equal(runtime.visits.length, 1)
   assert.equal(page.render().resolvingComments.size, 0)
   assert.equal(page.render().commentNotice, null)
+})
+
+test('comments being resolved at the same time finish on their own', () => {
+  const other = { ...COMMENT, id: 9 }
+  const page = open({ comments: [COMMENT, other] })
+  page.render().resolveComment(COMMENT)
+  const first = lastVisit('patch')
+  page.render().resolveComment(other)
+  assert.deepEqual(runtime.visits.map(({ url }) => url), ['/comments/7/resolve', '/comments/9/resolve'])
+  assert.deepEqual([...page.render().resolvingComments], [7, 9])
+  first.onSuccess()
+  first.onFinish()
+  assert.deepEqual([...page.render().resolvingComments], [9])
+  page.render().resolveComment(other)
+  assert.equal(runtime.visits.length, 2)
 })
 
 test('a comment that cannot be resolved is not asked about', () => {
@@ -547,6 +563,12 @@ test('the draft anchor is marked on desktop until the composer closes', () => {
   page.render().cancelComposer()
   page.render()
   assert.deepEqual(runtime.highlights.slice(5), [clear])
+
+  const shrinking = open({ viewRef: { current: editorView({ from: 12, to: 17 }) } })
+  shrinking.render().openComposer('Alpha')
+  shrinking.render()
+  shrinking.render({ isMobile: true })
+  assert.deepEqual(runtime.highlights, [mark(12, 17), clear])
 
   const phone = open({ isMobile: true })
   phone.render().openComposer('Alpha')
