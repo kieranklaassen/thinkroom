@@ -51,8 +51,10 @@ class AgentGuideTest < ActiveSupport::TestCase
     workflow = AgentGuide.revision_workflow(@html, BASE_URL)
 
     assert_starts_in_order html_order, AgentGuide.notes(@html, revision_workflow: workflow)
-    assert_starts_in_order html_order - [ "Revising a claimed document:", "HTML normalization:" ],
-                           AgentGuide.notes(@markdown)
+
+    shared = html_order - [ "Revising a claimed document:", "HTML normalization:" ]
+    assert_starts_in_order shared, AgentGuide.notes(@markdown)
+    assert_starts_in_order shared.dup.insert(9, "HTML normalization:"), AgentGuide.notes(@html)
   end
 
   test "the text guide keeps its section order for each format" do
