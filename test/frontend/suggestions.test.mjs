@@ -163,6 +163,12 @@ test('a paragraph replaced by several blocks leaves its neighbours whole', () =>
   ])
 })
 
+test('a paragraph replaced by a list becomes the list', () => {
+  assert.deepEqual(accepted('Intro.\n\nOld text.\n\nOutro.', { body: '- x\n- y', replaces: 'Old text.' }), [
+    ['paragraph', 'Intro.'], ['bullet_list', 'xy'], ['paragraph', 'Outro.'],
+  ])
+})
+
 test('a replacement whose target is gone or repeated changes nothing', () => {
   for (const replaces of ['Not here', 'twice']) {
     const { view, accept } = open('Say it twice and twice again.')
@@ -228,6 +234,7 @@ test('repeats that share text are found only when overlapping ones are asked for
 test('neighbouring list items match as items, and a whole list as one block', () => {
   assert.deepEqual(target('- a\n- b\n- c', 'b c'), { from: 6, to: 16 })
   assert.deepEqual(target('- a\n- b\n- c', 'a b c'), { from: 0, to: 17 })
+  assert.deepEqual(target('P\n\n- a\n- b', 'a b'), { from: 3, to: 15 })
   assert.deepEqual(target('- top\n  - a\n  - b\n  - c\n- end', 'a b'), { from: 8, to: 18 })
 })
 
@@ -244,6 +251,7 @@ test('spacing and line breaks do not stop a quote from matching its rendered tex
   assert.deepEqual(target('alpha beta\n\nEnd.', '**alpha**   beta'), { from: 0, to: 12 })
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', '**first** second'), { from: 0, to: 14 })
   assert.deepEqual(target('first\\\nsecond\n\nEnd.', '**first second**'), { from: 0, to: 14 })
+  assert.deepEqual(target('first\\\nsecond\n\nEnd.', 'first second'), { from: 0, to: 14 })
   assert.deepEqual(target('a![i](/i.png)b\n\nEnd.', '**a** b'), { from: 0, to: 5 })
   assert.deepEqual(target('On alpha beta day', '**alpha**   beta'), { from: 4, to: 14 })
 })
@@ -258,6 +266,8 @@ test('the first way of matching that finds anything decides, even when it finds 
   assert.equal(target('ax\n\nby\n\nax\n\nby\n\nsay ax by now', '**ax** by'), null)
   assert.equal(target('so Done and Done it is', '**Done**'), null)
   assert.equal(target('Words.', '**Absent**'), null)
+  assert.equal(target('so aa it is', '**aa**\n\nbb'), null)
+  assert.equal(target('so only it is', '- only'), null)
   assert.equal(target('Words.', null), null)
 })
 
