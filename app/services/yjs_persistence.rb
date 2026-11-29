@@ -107,7 +107,6 @@ class YjsPersistence
         lock_for(document.id).synchronize do
           document.with_lock do
             payload[:lock_wait_ms] = (monotonic_ms - entered_at).round(1)
-            document.reload
             unless document.writable_by?(token, user:)
               payload[:outcome] = "rejected_locked"
               raise Document::EditingLockedError, "This document is read-only."
