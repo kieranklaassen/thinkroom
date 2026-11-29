@@ -1,4 +1,5 @@
-# The documents a viewer's home page lists, as row props. Every method runs
+# The documents a viewer's home page lists, as row props, with the date and part
+# of day it greets them by. Every method runs
 # only the queries its own list needs, and lists that share a query share its
 # result, so the page can ask for any subset on a partial reload.
 class HomeDocuments
@@ -9,14 +10,24 @@ class HomeDocuments
   ].freeze
   LIST_LIMIT = 50
 
-  # `now` carries the viewer's timezone: date labels and the THIS WEEK bucket
-  # follow it.
+  # `now` carries the viewer's timezone: date labels, the THIS WEEK bucket and
+  # the greeting follow it.
   def initialize(user:, token:, recent_slugs:, now:)
     @user = user
     @token = token
     @recent_slugs = recent_slugs
     @now = now
     @week_start = now.beginning_of_week
+  end
+
+  def today_label = @now.strftime("%A, %-d %B")
+
+  def day_part
+    case @now.hour
+    when 5..11 then "morning"
+    when 12..17 then "afternoon"
+    else "evening"
+    end
   end
 
   def yours
