@@ -62,7 +62,7 @@ function chrome(props = {}) {
   }, { sizeOf: () => POPOVER }))
   const now = () => { page.all('div'); return shown }
   return Object.assign(page, {
-    textAt: text, view, now,
+    textAt: text, now,
     shown: () => {
       const state = now()
       return Object.entries({ selection: state.selectionToolbarActive, comment: state.commentAffordanceActive, review: state.reviewActive })
@@ -250,7 +250,7 @@ async function reader() {
   }
   await at()
   return Object.assign(page, {
-    awareness, ydoc, at,
+    awareness, at,
     now: () => { page.all('div'); return follow },
     follow: (clientId) => { page.now().toggleFollow(clientId); return page.now().followingClientId },
     following: () => page.now().followingClientId,

@@ -7,7 +7,7 @@ import ts from 'typescript'
 
 // A small page for components and hooks to run on: state by place in the tree,
 // effects in order, and elements that know their parents and bubble events.
-const runtime = (globalThis.componentPage = { instance: null, cursor: 0, dirty: false })
+const runtime = (globalThis.componentPage = { instance: null, cursor: 0 })
 const same = (deps, previous) => deps && previous && deps.every((dep, index) => Object.is(dep, previous[index]))
 const slot = (make) => {
   const { slots } = runtime.instance
@@ -24,11 +24,12 @@ const effect = (kind) => (run, deps) => {
 runtime.hooks = {
   useState(initial) {
     const entry = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }))
+    const { page } = runtime.instance
     entry.set ??= (value) => {
       const next = typeof value === 'function' ? value(entry.value) : value
       if (Object.is(next, entry.value)) return
       entry.value = next
-      runtime.dirty = true
+      page.dirty = true
     }
     return [entry.value, entry.set]
   },
@@ -80,19 +81,23 @@ export function loadApp(stubs = {}) {
 export class FakeElement {
   constructor() {
     // Left out of what a failed assertion prints: they lead to the whole page.
-    for (const name of ['page', 'parent', 'children', 'content']) Object.defineProperty(this, name, { writable: true, enumerable: false })
-    this.children = []
+    for (const name of ['page', 'parent', 'content']) Object.defineProperty(this, name, { writable: true, enumerable: false })
     this.content = []
   }
 
+  get children() { return this.content.filter((part) => part instanceof FakeElement) }
   get classes() { return (this.props.className ?? '').split(' ').filter(Boolean) }
   get tagName() { return this.type.toUpperCase() }
   get previousElementSibling() { return this.sibling(-1) }
   get nextElementSibling() { return this.sibling(1) }
   sibling(step) { return this.parent.children[this.parent.children.indexOf(this) + step] ?? null }
-  matches(list) { return list.split(/,\s*/).some((one) => (one.startsWith('.') ? this.classes.includes(one.slice(1)) : this.type === one)) }
+  matches(list) {
+    return list.split(/,\s*/).some((one) => {
+      assert.match(one, /^\.?[\w-]+$/, 'a selector this page does not know')
+      return one.startsWith('.') ? this.classes.includes(one.slice(1)) : this.type === one
+    })
+  }
   closest(list) { return this.matches(list) ? this : this.parent?.closest(list) ?? null }
-  contains(other) { return other === this || (other?.parent ? this.contains(other.parent) : false) }
   querySelector(list) { return this.within(list)[0] ?? null }
   within(list) { return this.children.flatMap((child) => [...(child.matches(list) ? [child] : []), ...child.within(list)]) }
   get text() { return this.content.map((part) => (part instanceof FakeElement ? part.text : part)).join('') }
@@ -103,12 +108,14 @@ export class FakeElement {
   getBoundingClientRect() { return { top: 0, left: 0, ...this.page.sizeOf(this) } }
 }
 
+const attach = (ref, element) => { if (typeof ref === 'function') ref(element); else ref.current = element }
+
 /** Mounts `type` and keeps it: `props` are changed with `update`. */
 export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } = {}) {
   let instances = new Map()
   let elements = new Map()
   let refs = new Map()
-  const page = { focused: null, sizeOf }
+  const page = { focused: null, dirty: false, sizeOf }
   const root = Object.assign(new FakeElement(), { type: 'body', props: {}, page })
 
   function render() {
@@ -121,7 +128,7 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
       if (typeof node !== 'object') return [String(node)]
       const id = `${place}<${node.type.name ?? node.type}>`
       if (typeof node.type === 'function') {
-        const instance = before.instances.get(id) ?? { slots: [] }
+        const instance = before.instances.get(id) ?? { slots: [], page }
         instances.set(id, instance)
         instance.effects = []
         Object.assign(runtime, { instance, cursor: 0 })
@@ -133,14 +140,11 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
       elements.set(id, element)
       Object.assign(element, { type: node.type, props: node.props, parent })
       element.content = expand(node.props.children, id, element)
-      element.children = element.content.filter((part) => part instanceof FakeElement)
       if (node.props.ref) refs.set(id, { ref: node.props.ref, element })
       return [element]
     }
     root.content = expand({ type, props: page.props }, '', root)
-    root.children = root.content.filter((part) => part instanceof FakeElement)
 
-    const attach = (ref, element) => { if (typeof ref === 'function') ref(element); else ref.current = element }
     for (const [id, old] of before.refs) if (refs.get(id)?.ref !== old.ref) attach(old.ref, null)
     for (const [id, { ref, element }] of refs) if (before.refs.get(id)?.ref !== ref) attach(ref, element)
     for (const [id, gone] of before.instances) if (!instances.has(id)) leave(gone)
@@ -150,11 +154,14 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
       for (const { entry, run } of due) entry.cleanup = run()
     }
   }
-  const leave = (instance) => instance.slots.forEach((entry) => entry.cleanup?.())
+  const leave = (instance) => instance.slots.forEach((entry) => {
+    entry.cleanup?.()
+    entry.cleanup = undefined
+  })
   const flush = () => {
-    for (let pass = 0; runtime.dirty; pass += 1) {
+    for (let pass = 0; page.dirty; pass += 1) {
       assert.ok(pass < 25, 'the page never stops rendering')
-      runtime.dirty = false
+      page.dirty = false
       render()
     }
   }
@@ -162,12 +169,12 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
   return Object.assign(page, {
     update(changes = {}) {
       page.props = { ...page.props, ...changes }
-      runtime.dirty = true
+      page.dirty = true
       flush()
       return page
     },
     all(selector) { flush(); return root.within(selector) },
-    find(selector, containing = '') { return page.all(selector).find((element) => element.text.includes(containing)) },
+    find(selector) { return page.all(selector)[0] },
     text() { flush(); return root.text },
     /** Sends an event to an element and, as it bubbles, to those around it. */
     send(element, handler, event = {}) {
@@ -187,13 +194,14 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
       assert.ok(element, 'nothing to press')
       if (element.props.disabled) return
       const sent = page.send(element, 'onClick')
-      const form = element.props.type === 'submit' && element.closest('form')
+      const submits = element.type === 'button' && (element.props.type ?? 'submit') === 'submit'
+      const form = submits && element.closest('form')
       if (form && !sent.defaultPrevented) page.send(form, 'onSubmit')
     },
     hover(element) { flush(); element.props.onMouseEnter?.({}); flush() },
     unhover(element) { flush(); element.props.onMouseLeave?.({}); flush() },
     unmount() {
-      for (const { ref } of refs.values()) if (typeof ref === 'function') ref(null); else ref.current = null
+      for (const { ref } of refs.values()) attach(ref, null)
       instances.forEach(leave)
     },
   }).update(props)
@@ -201,21 +209,25 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
 
 /** Window, frames and resize observers that only move when a test moves them. */
 export function fakeBrowser() {
-  const listeners = new Map()
+  let listeners = []
   const observers = new Set()
-  const listen = (type, listener, options) => {
-    listeners.set(type, [...(listeners.get(type) ?? []), listener])
-    options?.signal?.addEventListener('abort', () => unlisten(type, listener))
+  const target = () => {
+    const own = {}
+    const capturing = (options) => options === true || Boolean(options?.capture)
+    own.addEventListener = (type, listener, options) => listeners.push({ own, type, listener, capture: capturing(options) })
+    own.removeEventListener = (type, listener, options) => {
+      listeners = listeners.filter((entry) => entry.own !== own || entry.type !== type
+        || entry.listener !== listener || entry.capture !== capturing(options))
+    }
+    return own
   }
-  const unlisten = (type, listener) => listeners.set(type, (listeners.get(type) ?? []).filter((entry) => entry !== listener))
   const frames = new Map()
   let frame = 0
-  const target = { addEventListener: listen, removeEventListener: unlisten }
   Object.assign(globalThis, {
     Element: FakeElement,
     HTMLElement: FakeElement,
-    window: { innerWidth: 1000, innerHeight: 800, getSelection: () => null, ...target },
-    document: { documentElement: { dataset: {} }, ...target },
+    window: { innerWidth: 1000, innerHeight: 800, getSelection: () => null, ...target() },
+    document: { documentElement: { dataset: {} }, ...target() },
     requestAnimationFrame: (callback) => { frames.set(++frame, callback); return frame },
     cancelAnimationFrame: (id) => frames.delete(id),
     getComputedStyle: (element) => ({ display: element.props.hidden ? 'none' : 'block' }),
@@ -228,8 +240,10 @@ export function fakeBrowser() {
   })
   return {
     frames, observers,
-    emit: (type, event = {}) => [...(listeners.get(type) ?? [])].forEach((listener) => listener(event)),
-    listening: () => [...listeners.values()].flat().length,
+    /** An event on something inside the page; a load does not bubble to it. */
+    emit: (type, event = {}) => listeners.filter((entry) => entry.type === type && (type !== 'load' || entry.capture))
+      .forEach(({ listener }) => listener(event)),
+    listening: () => listeners.length,
     runFrames() { const due = [...frames.values()]; frames.clear(); due.forEach((callback) => callback()) },
     reportSizes() {
       for (const { observed, callback } of observers) {

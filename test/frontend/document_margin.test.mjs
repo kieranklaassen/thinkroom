@@ -89,7 +89,7 @@ function margin({ suggestions = [], comments = {}, findings = {}, ...rest } = {}
   }, {
     sizeOf: (element) => ({ top: MARGIN_TOP, width: 200, height: heights[nameOf(element)] ?? 40 }),
   }))
-  return Object.assign(page, { calls, handlers, found, heights, editor, view, source, placed, selected: () => [state.selection.from, state.selection.to] })
+  return Object.assign(page, { calls, handlers, found, heights, editor, source, placed, selected: () => [state.selection.from, state.selection.to] })
 }
 const NAME = /comment \d+|note \d+|suggestion [a-z]+|\d+ findings?/
 const nameOf = ({ text, props }) => (text || props['aria-label'] || props.title)?.match(NAME)?.[0]
@@ -446,7 +446,6 @@ test('a panel that closes under the pointer clears the spotlight', () => {
   page.hover(page.find('article'))
   page.unmount()
   assert.deepEqual(page.calls, [['onHover', comment(1)], ['onHover', null]])
-  mounted = []
 })
 
 test('a new comment opens on its quote, ready to type', () => {
@@ -483,9 +482,11 @@ test('Enter makes a new line unless it is held with Command or Control, and Esca
   page.key('Enter', { metaKey: true })
   page.type('Two')
   page.key('Enter', { ctrlKey: true })
+  page.type('Three')
   page.key('Escape')
   page.press(page.find('.btn-reject'))
-  assert.deepEqual(page.calls.slice(0, 2), [['onSubmit', 'One', 'quoted'], ['onSubmit', 'Two', 'quoted']])
+  const sent = [['onSubmit', 'One', 'quoted'], ['onSubmit', 'Two', 'quoted']]
+  assert.deepEqual(page.calls.slice(0, 2), sent)
   assert.deepEqual(page.calls.slice(2).map(([name]) => name), ['onCancelComposer', 'onCancelComposer'])
 })
 
