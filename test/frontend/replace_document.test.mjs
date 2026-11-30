@@ -25,6 +25,7 @@ import {
 import { history, undo } from '@milkdown/kit/prose/history'
 import { EditorState } from '@milkdown/kit/prose/state'
 import { $markSchema } from '@milkdown/kit/utils'
+import { ySyncPluginKey } from 'y-prosemirror'
 
 // Reading and writing HTML needs a browser's DOM.
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
@@ -56,7 +57,7 @@ for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent'])
 }
 
 const { markdownPresets } = await import('../../app/frontend/editor/schema_attributes.ts')
-const { documentSizeGuardCtx, MAX_DOCUMENT_SIZE } = await import('../../app/frontend/editor/document_size_guard.ts')
+const { documentSizeGuard, documentSizeGuardCtx, MAX_DOCUMENT_SIZE } = await import('../../app/frontend/editor/document_size_guard.ts')
 const { deletionSchema, insertionSchema, modificationSchema } = await import('../../app/frontend/editor/suggest_changes/marks.ts')
 const { suggestParse, suggestStringify } = await import('../../app/frontend/editor/suggest_changes/remark.ts')
 const { isEmptyDocument, replaceDocumentContent } = await import('../../app/frontend/editor/replace_document.ts')
@@ -83,6 +84,8 @@ async function buildMarkdown() {
 // Milkdown's own timeouts would keep the process open for seconds.
 mock.timers.enable({ apis: ['setTimeout'] })
 const markdown = await buildMarkdown()
+const [, sizeGuard] = documentSizeGuard
+await sizeGuard(markdown.ctx)()
 mock.timers.reset()
 
 function open(source, { limit = MAX_DOCUMENT_SIZE, plugins = [], dispatch } = {}) {
@@ -172,4 +175,48 @@ test('tracked changes in the new source become its plain text', () => {
   replace(source)
   assert.deepEqual(blocks(view), [['paragraph', 'Keep thisthat.']])
   assert.deepEqual(tracked(view), [])
+})
+
+// --- The size guard on every other edit, with room for 20.
+
+function guarded(source, { listen = true } = {}) {
+  const refused = []
+  markdown.ctx.set(documentSizeGuardCtx.key, { onRefused: listen ? (info) => refused.push(info) : null, limit: 20 })
+  const { view } = open(source, { plugins: [sizeGuard.plugin()] })
+  return { view, refused, type: (text, pos = 1) => view.dispatch(view.state.tr.insertText(text, pos)) }
+}
+
+test('an edit that takes the document over its limit is refused, and the writer is told by how much', () => {
+  const { view, refused, type } = guarded('Words.')
+  type('x'.repeat(12))
+  assert.equal(view.state.doc.content.size, 20)
+  const before = view.state
+  type('y')
+  assert.equal(view.state.doc, before.doc)
+  assert.deepEqual(refused, [{ size: 21, limit: 20 }])
+})
+
+test('an edit is refused also while nobody is there to be told', () => {
+  const { view, type } = guarded('Words.', { listen: false })
+  type('x'.repeat(40))
+  assert.deepEqual(blocks(view), [['paragraph', 'Words.']])
+})
+
+test('a document over its limit can be moved in, kept as long and cut, but not grown', () => {
+  const { view, refused, type } = guarded('x'.repeat(40))
+  const size = () => view.state.doc.content.size
+  view.dispatch(view.state.tr.setMeta('anything', true))
+  view.dispatch(view.state.tr.replaceWith(1, 2, markdown.schema.text('y')))
+  assert.equal(view.state.doc.textContent[0], 'y')
+  view.dispatch(view.state.tr.delete(1, 5))
+  assert.deepEqual([size(), refused], [38, []])
+  type('z')
+  assert.deepEqual([size(), refused], [38, [{ size: 39, limit: 20 }]])
+})
+
+test('another person\'s edit is never refused', () => {
+  const { view, refused } = guarded('Words.')
+  view.dispatch(view.state.tr.insertText('x'.repeat(40), 1).setMeta(ySyncPluginKey, { isChangeOrigin: true }))
+  assert.deepEqual(blocks(view), [['paragraph', `${'x'.repeat(40)}Words.`]])
+  assert.deepEqual(refused, [])
 })

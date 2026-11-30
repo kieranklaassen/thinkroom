@@ -68,6 +68,7 @@ function fakePage({ top, focusNode, skipped = null, grows = 0, dockTop = null, p
     dom: { contains: (node) => node === IN_EDITOR },
     domAtPos: () => ({ node: block }),
     coordsAtPos() {
+      if (page.redrawing) throw new RangeError('no such position')
       if (page.view.isDestroyed) throw new Error('view destroyed')
       return rendered ? { top: page.textTop(), bottom: page.textTop() + 20 } : { top: 0, bottom: 0 }
     },
@@ -364,4 +365,87 @@ test('a snippet past the end of the document is ignored', () => {
 test('a jump while the editor is torn down does nothing', () => {
   const tornDown = jumper(() => { throw new Error('editor destroyed') })
   assert.doesNotThrow(() => tornDown(SNIPPET))
+})
+
+// --- Scrolls the editor makes itself, such as to a typed word far away.
+
+// The editor asks for its selection to be scrolled to, and then does that itself,
+// which brings the text to 400 in the window.
+function editorScroll(page) {
+  const [plugin] = page.view.state.plugins
+  assert.equal(plugin.props.handleScrollToSelection.call(plugin, page.view), false, 'the editor still scrolls itself')
+  page.top = 400
+  return page
+}
+const far = () => fakePage({ top: 5000, focusNode: IN_EDITOR })
+
+test('text the editor scrolled to is held in place while the blocks around it render', () => {
+  for (const moved of [300, -300]) {
+    const page = editorScroll(far())
+    page.frame()
+    page.top += moved
+    page.settle()
+    assert.equal(page.textTop(), 400)
+  }
+})
+
+test('the editor scrolling to text whose block is on screen moves nothing else', () => {
+  for (const top of [0, 300, 799, -39]) {
+    const page = fakePage({ top, focusNode: IN_EDITOR })
+    editorScroll(page)
+    assert.equal(page.frames.length, 0, `${top}`)
+  }
+  for (const top of [800, -40]) {
+    assert.equal(editorScroll(fakePage({ top, focusNode: IN_EDITOR })).frames.length, 1, `${top}`)
+  }
+})
+
+test('text held in place is let go when the selection moves or the editor goes away', () => {
+  const changes = {
+    moved: ({ view }) => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 6))),
+    gone: ({ view }) => { view.isDestroyed = true },
+  }
+  for (const [name, change] of Object.entries(changes)) {
+    const page = editorScroll(far())
+    page.frame()
+    change(page)
+    page.top += 300
+    assert.doesNotThrow(() => page.settle(), name)
+    assert.deepEqual(page.pageScrolls, [], name)
+  }
+})
+
+test('text that cannot be measured is not held, from whichever frame on', () => {
+  for (const frames of [0, 1]) {
+    const page = editorScroll(far())
+    for (let i = 0; i < frames; i += 1) page.frame()
+    page.redrawing = true
+    assert.doesNotThrow(() => page.frame())
+    page.redrawing = false
+    page.top += 300
+    page.settle()
+    assert.deepEqual(page.pageScrolls, [], `after ${frames} frames`)
+  }
+})
+
+test('a page that never holds still is left alone after a few frames', () => {
+  const page = editorScroll(far())
+  page.frame()
+  for (let i = 0; i < 20; i += 1) {
+    page.top += 50
+    page.frame()
+  }
+  assert.equal(page.frames.length, 0)
+  assert.ok(page.pageScrolls.length > 1 && page.pageScrolls.length < 10, `${page.pageScrolls.length} scrolls`)
+})
+
+test('the block of a selection inside text is found, and a place the page cannot give is no block', () => {
+  const inText = far()
+  const block = inText.view.domAtPos().node
+  inText.view.domAtPos = () => ({ node: { parentElement: block } })
+  assert.equal(editorScroll(inText).frames.length, 1)
+
+  const nowhere = far()
+  nowhere.view.domAtPos = () => { throw new RangeError('no such position') }
+  assert.equal(editorScroll(nowhere).frames.length, 0)
 })

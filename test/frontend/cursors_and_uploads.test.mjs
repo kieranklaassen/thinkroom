@@ -269,7 +269,7 @@ test('listeners to anything else in presence hear it at once, until they stop', 
 // --- Agents' cursors
 
 const agentPages = []
-// Where the labels stay on the page is checked in a browser; here, what watches them.
+// `naturally` is where a label would stand by itself; the shift its style asks for moves it from there.
 function agentPage(...texts) {
   const watching = new Set()
   class Observer {
@@ -281,23 +281,32 @@ function agentPage(...texts) {
   for (const name of ['ResizeObserver', 'IntersectionObserver', 'MutationObserver']) globalThis[name] = Observer
   const listening = (target) => {
     const heard = new Set()
-    target.addEventListener = (type) => heard.add(type)
+    target.addEventListener = (type, listener) => { heard.add(type); page.listeners.set(type, listener) }
     target.removeEventListener = (type) => heard.delete(type)
     return heard
   }
-  const element = () => ({
-    className: '', children: [], style: { setProperty() {}, removeProperty() {} },
-    appendChild(child) { this.children.push(child) },
-    getBoundingClientRect: () => ({ left: 10, right: 20, width: 10 }),
-  })
+  const element = () => {
+    const styles = new Map()
+    return {
+      className: '', children: [],
+      style: { setProperty: (name, value) => styles.set(name, value), removeProperty: (name) => styles.delete(name) },
+      appendChild(child) { this.children.push(child) },
+      getBoundingClientRect() {
+        const { left, width } = page.naturally
+        const shifted = left + Number.parseFloat(styles.get('--agent-cursor-shift') ?? '0px')
+        return { left: shifted, right: shifted + width, width }
+      },
+    }
+  }
   globalThis.window = { innerWidth: 100 }
   globalThis.document = { createElement: element, getElementById: () => null, body: {} }
-  const heard = [listening(window), listening(document)]
 
   const slots = new Map([[agentCursorsCtx.key, agentCursorsCtx.value]])
   const ctx = { get: (key) => slots.get(key), set: (key, value) => slots.set(key, value) }
   const plugin = agentCursors.find(({ make }) => make).make(ctx)
   const page = {
+    naturally: { left: 10, width: 10 },
+    listeners: new Map(),
     dispatched: 0,
     drawn: new Map(),
     state: EditorState.create({ doc: docOf(...texts), plugins: [plugin] }),
@@ -322,12 +331,17 @@ function agentPage(...texts) {
       page.drawn.get(spec.key).node.children[0].textContent,
       page.state.doc.textBetween(from, page.state.doc.content.size, '|'),
     ]),
-    heard,
+    /** Where the first label stands. */
+    labelSpan: () => {
+      const { left, right } = [...page.drawn.values()][0].node.children[0].getBoundingClientRect()
+      return [left, right]
+    },
     watched: () => watching.size + heard[0].size + heard[1].size,
     /** The labels still being watched, once for each observer that watches them. */
     labels: () => [...watching].flatMap((observer) => [...observer.elements])
       .filter((one) => one.textContent).map((one) => one.textContent),
   }
+  const heard = (page.heard = [listening(window), listening(document)])
   slots.set('view', page)
   agentPages.push(page)
   return page
@@ -380,6 +394,75 @@ test('the page is watched while an agent\'s cursor is shown, and not after the l
   page.announce([])
   assert.equal(page.watched(), 0)
   assert.equal(frames.size, 0)
+})
+
+// The window is 100 wide, and a label keeps 8 from either side.
+function labelled(naturally) {
+  const page = agentPage('The quick fox')
+  page.naturally = naturally
+  page.announce([{ name: 'Scout', location: 'quick' }])
+  return page
+}
+
+test('an agent\'s label is moved inside the window from either side, and left alone when it fits', () => {
+  for (const [left, width, span] of [
+    [40, 20, [40, 60]], [8, 84, [8, 92]], [85, 30, [62, 92]], [-15, 30, [8, 38]],
+  ]) {
+    const page = labelled({ left, width })
+    runFrame()
+    assert.deepEqual(page.labelSpan(), span)
+  }
+})
+
+test('a label wider than the window keeps its start in view', () => {
+  const page = labelled({ left: 30, width: 200 })
+  runFrame()
+  assert.equal(page.labelSpan()[0], 8)
+})
+
+test('a label that was moved stays there, and goes back to its own place once that is inside', () => {
+  const page = labelled({ left: 85, width: 30 })
+  runFrame()
+  page.listeners.get('scroll')()
+  runFrame()
+  assert.deepEqual(page.labelSpan(), [62, 92])
+  page.naturally = { left: 40, width: 30 }
+  page.listeners.get('scroll')()
+  runFrame()
+  assert.deepEqual(page.labelSpan(), [40, 70])
+})
+
+test('a label placed while the page was still changing is placed once more on the next frame', () => {
+  for (const [change, span] of [
+    [() => { window.innerWidth = 60 }, [22, 52]], [(page) => { page.naturally = { left: -20, width: 30 } }, [8, 38]],
+  ]) {
+    const page = labelled({ left: 40, width: 30 })
+    runFrame()
+    change(page)
+    runFrame()
+    assert.deepEqual(page.labelSpan(), span)
+    assert.equal(frames.size, 0)
+    page.announce([])
+  }
+})
+
+test('a label wider than the window does not keep the page busy', () => {
+  labelled({ left: 30, width: 200 })
+  runFrame()
+  runFrame()
+  assert.equal(frames.size, 0)
+})
+
+test('a resize while a label\'s place is being checked has that place checked again', () => {
+  const page = labelled({ left: 40, width: 30 })
+  runFrame()
+  page.listeners.get('resize')()
+  page.listeners.get('resize')()
+  assert.equal(frames.size, 1)
+  runFrame()
+  window.innerWidth = 60
+  runFrame()
+  assert.deepEqual(page.labelSpan(), [22, 52])
 })
 
 // --- The writer's selection
