@@ -74,15 +74,23 @@ class FakeElement {
 class FakeInput extends FakeElement {}
 class FakeTextArea extends FakeElement {}
 
+// A listener is known by its phase too. An event the page keeps to itself is
+// heard only on its way down.
 const listening = () => {
   const handlers = []
+  const captures = (options) => options === true || Boolean(options?.capture)
+  const remove = (type, handler, options) => {
+    const at = handlers.findIndex((entry) => entry.type === type && entry.handler === handler && entry.capture === captures(options))
+    if (at >= 0) handlers.splice(at, 1)
+  }
   return {
-    addEventListener: (type, handler) => handlers.push({ type, handler }),
-    removeEventListener: (type, handler) => {
-      const at = handlers.findIndex((entry) => entry.type === type && entry.handler === handler)
-      if (at >= 0) handlers.splice(at, 1)
-    },
-    fire: (type, event = {}) => handlers.filter((entry) => entry.type === type).forEach(({ handler }) => handler(event)),
+    addEventListener: (type, handler, options) => handlers.push({ type, handler, capture: captures(options), once: Boolean(options?.once) }),
+    removeEventListener: remove,
+    fire: (type, event = {}, { kept = false } = {}) => handlers.filter((entry) => entry.type === type && (entry.capture || !kept))
+      .forEach(({ handler, capture, once }) => {
+        if (once) remove(type, handler, capture)
+        handler(event)
+      }),
     count: () => handlers.length,
   }
 }
@@ -274,6 +282,14 @@ test('Escape saves at once and closes, going on after the sketch; other keys do 
   assert.deepEqual(sheet.happened(), [])
   document.fire('keydown', { key: 'Escape' })
   assert.deepEqual(sheet.happened(), [['save', 2, 400, 'A flow'], ['close', true]])
+})
+
+test('a click or an Escape that the page keeps to itself still closes the sketch', () => {
+  const sheet = open()
+  for (const [type, event, focusAfter] of [['pointerdown', { target: new FakeElement() }, false], ['keydown', { key: 'Escape' }, true]]) {
+    document.fire(type, event, { kept: true })
+    assert.deepEqual(sheet.happened().at(-1), ['close', focusAfter], type)
+  }
 })
 
 test('a closed sketch hears nothing more from the page', () => {

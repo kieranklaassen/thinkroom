@@ -527,6 +527,16 @@ test('a comment is sent once, trimmed and with its quote; a blank one is not', (
   assert.equal(page.typed(), '')
 })
 
+test('sending a comment keeps the browser from submitting the form itself', () => {
+  const page = commentsPanel({ composerAnchor: 'quoted' })
+  page.type('One')
+  assert.ok(page.send(page.find('form'), 'onSubmit').defaultPrevented)
+  page.type('Two')
+  assert.ok(page.key('Enter', { metaKey: true }).defaultPrevented)
+  assert.equal(page.calls.length, 2)
+  assert.ok(!page.key('Enter').defaultPrevented)
+})
+
 test('Enter makes a new line unless it is held with Command or Control, and Escape cancels', () => {
   const page = commentsPanel({ composerAnchor: 'quoted' })
   page.type('One')

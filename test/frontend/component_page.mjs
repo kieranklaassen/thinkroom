@@ -7,7 +7,7 @@ import ts from 'typescript'
 
 // A small page for components and hooks to run on: state by place in the tree,
 // effects in order, and elements that know their parents and bubble events.
-const runtime = (globalThis.componentPage = { instance: null, cursor: 0 })
+const runtime = (globalThis.componentPage = { instance: null, cursor: 0, ids: 0 })
 const same = (deps, previous) => deps && previous && deps.every((dep, index) => Object.is(dep, previous[index]))
 const slot = (make) => {
   const { slots } = runtime.instance
@@ -39,13 +39,17 @@ runtime.hooks = {
     if (!same(deps, entry.deps)) Object.assign(entry, { deps, value: make() })
     return entry.value
   },
+  useId: () => slot(() => ({ id: `id-${++runtime.ids}` })).id,
   useEffect: effect('passive'),
   useLayoutEffect: effect('layout'),
 }
 
 const STUBS = {
-  react: `export const { useState, useRef, useMemo, useEffect, useLayoutEffect } = r.hooks
-    export const useCallback = (callback, deps) => useMemo(() => callback, deps)`,
+  react: `export const { useState, useRef, useMemo, useId, useEffect, useLayoutEffect } = r.hooks
+    export const useCallback = (callback, deps) => useMemo(() => callback, deps)
+    export const Fragment = ({ children }) => children`,
+  // A portal's events still bubble to what rendered it, but that does not contain it.
+  'react-dom': `export const createPortal = (children) => ({ type: 'portal', props: { children } })`,
   'react/jsx-runtime': `export const jsx = (type, props, key) => ({ type, props, key })
     export const jsxs = jsx
     export const Fragment = ({ children }) => children`,
@@ -93,19 +97,28 @@ export class FakeElement {
   sibling(step) { return this.parent.children[this.parent.children.indexOf(this) + step] ?? null }
   matches(list) {
     return list.split(/,\s*/).some((one) => {
+      const [, attribute, value] = one.match(/^\[([\w-]+)="([^"]*)"\]$/) ?? []
+      if (attribute) return String(this.props[attribute]) === value
       assert.match(one, /^\.?[\w-]+$/, 'a selector this page does not know')
       return one.startsWith('.') ? this.classes.includes(one.slice(1)) : this.type === one
     })
   }
   closest(list) { return this.matches(list) ? this : this.parent?.closest(list) ?? null }
   querySelector(list) { return this.within(list)[0] ?? null }
+  querySelectorAll(list) { return this.within(list) }
+  contains(other) { return other === this || Boolean(other?.parent && other.type !== 'portal' && this.contains(other.parent)) }
   within(list) { return this.children.flatMap((child) => [...(child.matches(list) ? [child] : []), ...child.within(list)]) }
   get text() { return this.content.map((part) => (part instanceof FakeElement ? part.text : part)).join('') }
-  focus() { this.page.focused = this }
+  focus(options) { Object.assign(this.page, { focused: this, focusOptions: options }) }
+  blur() { this.page.focused = null; this.props.onBlur?.({ target: this, currentTarget: this }) }
+  scrollIntoView(options) { this.page.scrolls.push([this, options]) }
   setPointerCapture(id) { this.captured = id }
   get offsetWidth() { return this.page.sizeOf(this).width }
   get offsetHeight() { return this.page.sizeOf(this).height }
-  getBoundingClientRect() { return { top: 0, left: 0, ...this.page.sizeOf(this) } }
+  getBoundingClientRect() {
+    const box = { top: 0, left: 0, ...this.page.sizeOf(this) }
+    return { right: box.left + box.width, bottom: box.top + box.height, ...box }
+  }
 }
 
 const attach = (ref, element) => { if (typeof ref === 'function') ref(element); else ref.current = element }
@@ -115,7 +128,7 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
   let instances = new Map()
   let elements = new Map()
   let refs = new Map()
-  const page = { focused: null, dirty: false, sizeOf }
+  const page = { focused: null, focusOptions: undefined, scrolls: [], dirty: false, sizeOf }
   const root = Object.assign(new FakeElement(), { type: 'body', props: {}, page })
 
   function render() {
