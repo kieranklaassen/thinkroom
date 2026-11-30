@@ -43,3 +43,5 @@ export function usePinnedList(pinned: PinnedDoc[]) {
     unpinFromPinned,
   }
 }
+
+export type PinnedList = ReturnType<typeof usePinnedList>
