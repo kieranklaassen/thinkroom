@@ -32,28 +32,29 @@ const { useAnchoredPopover } = await import('../../app/frontend/lib/use_anchored
 
 // A 1000 by 800 window with a 200 by 100 popover, whose text starts
 // at `line`: position 1 is at x 400 and position 2 at x 600, `wrap` below it.
-let line, wrap, shift, range, tick
+let line, wrap, shift, range, tick, measurable
 beforeEach(() => {
   Object.assign(runtime, { slots: [], effects: [] })
   Object.assign(globalThis, { window: { innerWidth: 1000, innerHeight: 800 } })
-  ;[line, wrap, shift, range, tick] = [300, 0, 0, { from: 1, to: 2 }, 0]
+  ;[line, wrap, shift, range, tick, measurable] = [300, 0, 0, { from: 1, to: 2 }, 0, true]
 })
 afterEach(() => { delete globalThis.window })
 
 const view = {
   coordsAtPos: (pos) => {
+    if (!measurable) throw new RangeError('no such position')
     const top = pos === 2 ? line + wrap : line
     return { left: 200 + pos * 200 + shift, top, bottom: top + 20 }
   },
 }
 
-function render(options = {}) {
+function render({ unrendered = false, ...options } = {}) {
   const pass = () => {
     runtime.cursor = 0
     return useAnchoredPopover({ active: true, getView: () => view, getRange: () => range, deps: [tick], ...options })
   }
   tick += 1
-  pass().ref.current = { offsetWidth: 200, offsetHeight: 100 }
+  pass().ref.current = unrendered ? null : { offsetWidth: 200, offsetHeight: 100 }
   for (const effect of runtime.effects.splice(0)) effect()
   const { position } = pass()
   return position
@@ -129,4 +130,20 @@ test('a closed composer does not reopen where the last one was', () => {
   assert.equal(render({ ...COMPOSER, active: false }), null)
   range = null
   assert.deepEqual(render(COMPOSER), { x: 400, y: 692, detached: true })
+})
+
+test('a popover has no place while there is no editor, or no box, to place it by', () => {
+  for (const missing of [{ getView: () => null }, { unrendered: true }]) {
+    assert.notEqual(render(), null)
+    assert.equal(render(missing), null)
+  }
+  assert.deepEqual(render(), { x: 400, y: 192, detached: false })
+})
+
+test('a popover hides when its text cannot be measured, and returns when it can', () => {
+  assert.notEqual(render(), null)
+  measurable = false
+  assert.equal(render(), null)
+  measurable = true
+  assert.deepEqual(render(), { x: 400, y: 192, detached: false })
 })

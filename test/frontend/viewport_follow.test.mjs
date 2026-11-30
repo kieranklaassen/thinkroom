@@ -63,6 +63,7 @@ function person({ lineHeight = 100, scrollY = 0, ydoc = new Y.Doc() } = {}) {
     ydoc, awareness, scrollY, lineHeight,
     above: 0, // height the blocks above gained since they were first laid out
     onScroll: () => {},
+    remapping: false, // the document is being redrawn, and no position can be measured
     emit: (type) => [...listeners.get(type) ?? []].forEach((listener) => listener()),
     listening: () => [...listeners.values()].reduce((total, set) => total + set.size, 0),
     topOf: (index) => index * lineHeight + page.above - page.scrollY,
@@ -93,7 +94,10 @@ function person({ lineHeight = 100, scrollY = 0, ydoc = new Y.Doc() } = {}) {
       const pos = starts(view.state.doc)[Math.floor((top - page.topOf(0)) / lineHeight)]
       return pos === undefined ? null : { pos }
     },
-    coordsAtPos: (pos) => ({ top: page.topOf(starts(view.state.doc).findLastIndex((start) => start <= pos)) }),
+    coordsAtPos: (pos) => {
+      if (page.remapping) throw new RangeError('no such position')
+      return { top: page.topOf(starts(view.state.doc).findLastIndex((start) => start <= pos)) }
+    },
   }
   page.editor = { action: (run) => run({ get: () => view }) }
   page.show = () => { globalThis.window = page.window }
@@ -305,4 +309,34 @@ test('leaving withdraws the place, and no waiting frame puts it back', async () 
   unbind()
   settle()
   assert.deepEqual([viewportOf(leader), leader.listening()], [null, 0])
+})
+
+test('a place whose height cannot be measured is still published, and refined on the next scroll', async () => {
+  const { leader, sent } = await broadcast({ scrollY: 1000 })
+  leader.remapping = true
+  runFrame()
+  assert.deepEqual([sent.length, sent[0].offset], [1, 0])
+  leader.remapping = false
+  leader.emit('scroll')
+  runFrame()
+  assert.equal(sent.length, 2)
+  assert.notEqual(sent[1].offset, 0)
+  assert.deepEqual(sent[1].anchor, sent[0].anchor)
+  assertAligned(leader, sent[1])
+})
+
+test('a place that cannot be measured leaves the follower where it is, until the leader\'s next one', async () => {
+  const { leader, follower } = await pair()
+  const { gone } = await follow(follower, leader)
+  settle()
+  const { scrollY } = follower
+  follower.remapping = true
+  publish(leader, follower, { ...viewportOf(leader), line: 0.5 })
+  settle()
+  assert.deepEqual([follower.scrollY, gone], [scrollY, []])
+  follower.remapping = false
+  publish(leader, follower, { ...viewportOf(leader), line: 0.6 })
+  settle()
+  assert.notEqual(follower.scrollY, scrollY)
+  assertAligned(follower, viewportOf(leader))
 })

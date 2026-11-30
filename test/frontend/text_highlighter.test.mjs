@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToString } from 'react-dom/server'
 import { DOMParser, DOMSerializer } from '@milkdown/kit/prose/model'
 import { TextSelection } from '@milkdown/kit/prose/state'
 import { buildEditor, installDom, rangeOf, textRuns } from './editor_content_fixture.mjs'
@@ -8,6 +10,7 @@ import { buildEditor, installDom, rangeOf, textRuns } from './editor_content_fix
 const {
   applyHighlight, collectHighlights, HIGHLIGHT_COLORS, removeHighlight, selectionHighlightColor,
 } = await import('../../app/frontend/editor/text_highlighter/index.ts')
+const { useHighlighter } = await import('../../app/frontend/pages/documents/use_highlighter.ts')
 const { schema, parse, serialize, roundTrip, createState } = await buildEditor()
 const document = installDom()
 
@@ -149,4 +152,64 @@ test('highlights are listed by color in palette order, one entry per run and blo
   for (const { snippets } of groups) {
     for (const { text, from, to } of snippets) assert.equal(doc.textBetween(from, to), text)
   }
+})
+
+// --- The toolbar's swatches, as a selection in the editor shows them.
+
+function swatches(view, options = {}) {
+  let result
+  const Toolbar = () => {
+    result = useHighlighter({
+      handle: null, viewRef: { current: view }, docTick: 0, textTarget: { kind: 'selection' }, names: {}, canWrite: true,
+      effectiveMode: 'edit', ...options,
+    })
+    return null
+  }
+  renderToString(createElement(Toolbar))
+  return result.highlightSwatches
+}
+const focusable = (view) => Object.assign(view, { focused: 0, focus() { view.focused += 1 } })
+const swatch = (all, color) => all.find(({ id }) => id === color)
+const active = (...args) => swatches(...args).filter((one) => one.active).map(({ id }) => id)
+
+test('the toolbar offers every color by its own name or the one it was given', () => {
+  const offered = swatches(viewOf('Words', 'Words'), { names: { blue: 'To check' } })
+  assert.deepEqual(offered.map(({ id, color }) => [id, color]), HIGHLIGHT_COLORS.map(({ id, swatch: color }) => [id, color]))
+  assert.equal(swatch(offered, 'blue').label, 'To check')
+  assert.equal(swatch(offered, 'red').label, HIGHLIGHT_COLORS.find(({ id }) => id === 'red').label)
+})
+
+test('the swatches are only for who may write, while editing', () => {
+  const view = viewOf('Words', 'Words')
+  assert.equal(swatches(view, { canWrite: false }), undefined)
+  for (const effectiveMode of ['suggest', 'comment', 'read']) assert.equal(swatches(view, { effectiveMode }), undefined)
+})
+
+test('the selection\'s own color is the active swatch, while it is a selection that is shown', () => {
+  const view = viewOf(`Plain ${hl('blue', 'one')} end.`, 'one')
+  assert.deepEqual(active(view), ['blue'])
+  assert.deepEqual(active(view, { textTarget: { kind: 'comment' } }), [])
+  assert.deepEqual(active(view, { textTarget: null }), [])
+  assert.deepEqual(active(null), [])
+  assert.deepEqual(active(viewOf('Plain words', 'Plain')), [])
+})
+
+test('a swatch colors the selection, recolors it, and takes its own color off again', () => {
+  const view = focusable(viewOf('Plain words', 'Plain'))
+  // The same toolbar: a press can land before it is drawn again.
+  const all = swatches(view)
+  const press = (color) => { swatch(all, color).onClick(); return highlights(view.state.doc) }
+  assert.deepEqual(press('blue'), [['blue', ['Plain']]])
+  assert.deepEqual(press('red'), [['red', ['Plain']]])
+  assert.deepEqual(press('red'), [])
+  assert.equal(view.focused, 3)
+})
+
+test('a swatch does nothing once the editor is gone', () => {
+  const view = focusable(viewOf('Plain words', 'Plain'))
+  const viewRef = { current: view }
+  const [first] = swatches(view, { viewRef })
+  viewRef.current = null
+  assert.doesNotThrow(() => first.onClick())
+  assert.deepEqual([view.dispatched, view.focused], [0, 0])
 })
