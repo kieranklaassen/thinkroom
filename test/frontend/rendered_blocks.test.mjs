@@ -37,6 +37,7 @@ const added = async (plugins) => {
   for (const plugin of plugins) await plugin(ctx)()
   return ctx.get(prosePluginsCtx).filter((plugin) => !before.has(plugin))
 }
+await import('mermaid') // Loaded before the first drawing asks for it.
 const [diagramPlugin] = await added(mermaidDiagrams)
 const [longDocumentPlugin] = await added(longDocument)
 const document = installDom()
@@ -79,7 +80,9 @@ document.createElement = (tag) => {
 }
 
 const PAUSE = 120
-const settle = () => new Promise((resolve) => { setImmediate(resolve) })
+const settle = async () => {
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => { setImmediate(resolve) })
+}
 const wait = async (ms = PAUSE) => {
   mock.timers.tick(ms)
   await settle()
