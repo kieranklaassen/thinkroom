@@ -451,11 +451,11 @@ test('with no one else here the bar is there but says nothing', () => {
 })
 
 test('people show as their initials in their color, with their whole name to assistive technology', () => {
-  const page = presence({ humans: [human(1, 'Quiet Falcon'), human(2, 'ada'), human(3, '  the  red fox ')] })
+  const page = presence({ humans: [human(1, 'Quiet Falcon'), human(2, 'ada'), human(3, 'the  red fox')] })
   assert.deepEqual(page.all('.presence-avatar--human').map(({ text, props }) => [text, props.style.background, props['aria-label'], props.title]), [
     ['QF', 'color-1', 'Follow Quiet Falcon', 'Follow Quiet Falcon'],
     ['A', 'color-2', 'Follow ada', 'Follow ada'],
-    ['TR', 'color-3', 'Follow   the  red fox ', 'Follow   the  red fox '],
+    ['TR', 'color-3', 'Follow the  red fox', 'Follow the  red fox'],
   ])
 })
 

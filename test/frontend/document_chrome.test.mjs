@@ -190,7 +190,7 @@ test('a comment form opened on other words moves to them', () => {
   const { y } = page.now().composerPopover.position
   range = { from: 34, to: 36 }
   page.update({ composerAnchor: 'others' })
-  assert.notEqual(page.now().composerPopover.position.y, y)
+  assert.equal(page.now().composerPopover.position.y, y + 20)
 })
 
 test('the review popover closes when its passage is gone', () => {

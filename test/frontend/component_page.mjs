@@ -7,7 +7,7 @@ import ts from 'typescript'
 
 // A small page for components and hooks to run on: state by place in the tree,
 // effects in order, and elements that know their parents and bubble events.
-const runtime = (globalThis.componentPage = { instance: null, cursor: 0 })
+const runtime = (globalThis.componentPage = { instance: null, cursor: 0, ids: 0 })
 const same = (deps, previous) => deps && previous && deps.every((dep, index) => Object.is(dep, previous[index]))
 const slot = (make) => {
   const { slots } = runtime.instance
@@ -39,7 +39,7 @@ runtime.hooks = {
     if (!same(deps, entry.deps)) Object.assign(entry, { deps, value: make() })
     return entry.value
   },
-  useId: () => slot(() => ({ id: `id-${(runtime.ids = (runtime.ids ?? 0) + 1)}` })).id,
+  useId: () => slot(() => ({ id: `id-${++runtime.ids}` })).id,
   useEffect: effect('passive'),
   useLayoutEffect: effect('layout'),
 }
@@ -128,7 +128,7 @@ export function mount(type, props, { sizeOf = () => ({ width: 0, height: 0 }) } 
   let instances = new Map()
   let elements = new Map()
   let refs = new Map()
-  const page = { focused: null, scrolls: [], dirty: false, sizeOf }
+  const page = { focused: null, focusOptions: undefined, scrolls: [], dirty: false, sizeOf }
   const root = Object.assign(new FakeElement(), { type: 'body', props: {}, page })
 
   function render() {
