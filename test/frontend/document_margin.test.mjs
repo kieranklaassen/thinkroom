@@ -58,9 +58,9 @@ const finding = (id, rest = {}) => ({
 
 function margin({ suggestions = [], comments = {}, findings = {}, ...rest } = {}) {
   let state = EditorState.create({ doc: DOC })
-  const editor = { gone: false, unmeasured: false, shift: 0, measures: 0 }
+  const editor = { gone: false, unmeasured: false, shift: 0, measures: 0, dom: { offsetWidth: 600, offsetHeight: 1000 } }
   const view = {
-    dom: undefined,
+    dom: editor.dom,
     get state() { return state },
     dispatch: (tr) => { state = state.apply(tr) },
     domAtPos: (pos) => ({ node: null, offset: pos }),
@@ -89,7 +89,7 @@ function margin({ suggestions = [], comments = {}, findings = {}, ...rest } = {}
   }, {
     sizeOf: (element) => ({ top: MARGIN_TOP, width: 200, height: heights[nameOf(element)] ?? 40 }),
   }))
-  return Object.assign(page, { calls, handlers, found, heights, editor, source, placed, selected: () => [state.selection.from, state.selection.to] })
+  return Object.assign(page, { calls, handlers, found, handle, heights, editor, source, placed, selected: () => [state.selection.from, state.selection.to] })
 }
 const NAME = /comment \d+|note \d+|suggestion [a-z]+|\d+ findings?/
 const nameOf = ({ text, props }) => (text || props['aria-label'] || props.title)?.match(NAME)?.[0]
@@ -210,6 +210,51 @@ test('a card that arrives later is watched for its size too', () => {
   page.heights['comment 2'] = 90
   browser.reportSizes()
   assert.equal(tops(page)['comment 3'], before + 50)
+})
+
+test('cards move with their text when the document itself reflows', () => {
+  const page = margin({ comments: { 1: 10 } })
+  browser.reportSizes()
+  assert.equal(tops(page)['comment 1'], 100)
+  page.editor.shift = 80
+  page.editor.dom.offsetHeight += 80
+  browser.reportSizes()
+  assert.equal(tops(page)['comment 1'], 180)
+})
+
+// The app delivers each of these on its own, so each has to place the cards by itself.
+test('findings that arrive late are placed at their text', () => {
+  const page = margin({ comments: { 1: 10 } })
+  page.update({ findings: page.source({}, { 49: [finding(1)], 79: [finding(2)] }) })
+  assert.deepEqual(tops(page), { 'comment 1': 100, 'note 1': 500, 'note 2': 800 })
+})
+
+test('a comment that arrives late is placed at its text', () => {
+  const page = margin({ anchorRanges: new Map([[1, { from: 10, to: 11 }], [2, { from: 30, to: 31 }]]), comments: { 1: 10 } })
+  page.update({ comments: [...page.props.comments, comment(2)] })
+  assert.deepEqual(tops(page), { 'comment 1': 100, 'comment 2': 300 })
+})
+
+test('a comment whose text moved follows it', () => {
+  const page = margin({ comments: { 1: 10, 2: 30 } })
+  page.update({ anchorRanges: page.placed({ 1: 10, 2: 60 }).anchorRanges })
+  assert.deepEqual(tops(page), { 'comment 1': 100, 'comment 2': 600 })
+})
+
+test('cards are stacked again when focus mode makes them smaller', () => {
+  const page = margin({ comments: { 1: 3, 2: 4 } })
+  const before = tops(page)['comment 2']
+  page.heights['comment 1'] = 20
+  page.update({ focusMode: true })
+  assert.equal(tops(page)['comment 2'], before - 20)
+})
+
+test('once the editor is ready, cards are placed and a press selects in it', () => {
+  const page = margin({ suggestions: [suggestion('suggestion a', 10)], comments: { 1: 40 }, handle: null })
+  page.update({ handle: page.handle })
+  assert.deepEqual(tops(page), { 'suggestion a': 100, 'comment 1': 400 })
+  page.press(card(page, 'suggestion a').element)
+  assert.deepEqual(page.selected(), [10, 12])
 })
 
 test('a resized window and a loaded image move the cards once it is quiet, and other loads do not', () => {
@@ -361,6 +406,14 @@ test('a finding row names its reviewer, jumps, spotlights and dismisses its own 
   page.hover(second)
   page.unhover(second)
   assert.deepEqual(page.found.calls, [['onJumpTo', two], ['onDismiss', two], ['onHover', two], ['onHover', null]])
+})
+
+test('a reader who may not write is offered no Dismiss', () => {
+  const page = margin({ findings: { 10: [finding(1), finding(2)] } })
+  assert.equal(page.all('.compound-finding-dismiss').length, 2)
+  page.update({ findings: page.source({ canWrite: false }) })
+  assert.equal(page.all('.compound-card-row').length, 2)
+  assert.equal(page.all('.compound-finding-dismiss').length, 0)
 })
 
 test('a card folds findings past the third, and unfolds only itself', () => {
@@ -559,6 +612,16 @@ test('a filter keeps agents or decisions, and groups what is left', () => {
   assert.deepEqual(buttons.map(({ props }) => props['aria-pressed']), [false, false, true])
   buttons.forEach(page.press)
   assert.deepEqual(page.calls, [['onFilterChange', 'all'], ['onFilterChange', 'agents'], ['onFilterChange', 'decisions']])
+})
+
+test('a rejected suggestion is a decision, whoever rejected it', () => {
+  const page = activityPanel([
+    activity(3, 0), activity(2, 1, { actor_name: 'Bo', actor_kind: 'human', action: 'rejected_suggestion' }),
+    activity(1, 1, { action: 'auto_rejected_suggestion' }),
+  ], { filter: 'decisions' })
+  assert.equal(page.rows().length, 2)
+  assert.match(page.rows()[0], /^Bo · human .*detail 2/)
+  assert.match(page.rows()[1], /^Scout · agent .*detail 1/)
 })
 
 test('an empty panel says whether nothing happened or nothing matches', () => {
