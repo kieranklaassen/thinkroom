@@ -19,6 +19,12 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     Nokogiri::HTML5.fragment(html).at_css("svg.sketch-preview-svg")
   end
 
+  def assert_in_delta_all(expected, numbers)
+    actual = numbers.split(/[ ,]/).map(&:to_f)
+    assert_equal expected.size, actual.size
+    expected.zip(actual) { |want, got| assert_in_delta want, got, 0.001 }
+  end
+
   test "renders markdown to sanitized prose html" do
     html = DocumentPreviewHtml.call(format: "markdown", content: "# Title\n\nA **bold** line.")
 
@@ -231,6 +237,86 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
 
   test "an arrow with one point draws no head" do
     assert_equal [ "5,5" ], sketch_svg([ { type: "arrow", x: 5, y: 5, points: [ [ 0, 0 ] ] } ]).css("polyline").map { |line| line["points"] }
+  end
+
+  test "draws rectangles and frames in their own paint" do
+    box = { x: 10, y: 20, width: 100, height: 60 }
+    paint = { strokeColor: "#112233", backgroundColor: "#aabbcc", strokeWidth: 3 }
+    shapes = sketch_svg(%w[rectangle frame].map { |type| { type:, **box, **paint } }).css("g > rect")
+
+    expected = { "x" => "10", "y" => "20", "width" => "100", "height" => "60", "rx" => "4",
+                 "stroke" => "#112233", "stroke-width" => "3", "fill" => "#aabbcc", "stroke-linecap" => "round" }
+    assert_equal [ expected, expected ], shapes.map(&:to_h)
+  end
+
+  test "draws a shape with missing or malformed attributes in the default paint" do
+    svg = sketch_svg([ { type: "rectangle", x: "left", y: nil, width: [ 1 ], strokeWidth: "thick", opacity: "half", angle: {} } ])
+
+    assert_equal({ "opacity" => "1", "transform" => "rotate(0 0 0)" }, svg.at_css("g").to_h)
+    expected = { "x" => "0", "y" => "0", "width" => "0", "height" => "0", "rx" => "4",
+                 "stroke" => "#1b1b1f", "stroke-width" => "2", "fill" => "transparent", "stroke-linecap" => "round" }
+    assert_equal expected, svg.at_css("g > rect").to_h
+  end
+
+  test "turns and fades a shape about its center and frames the turned box" do
+    svg = sketch_svg([ { type: "rectangle", x: 0, y: 0, width: 400, height: 200, angle: Math::PI / 2, opacity: 50 } ])
+
+    assert_equal({ "opacity" => "0.5", "transform" => "rotate(90 200 100)" }, svg.at_css("g").to_h)
+    assert_in_delta_all [ 76, -124, 248, 448 ], svg["viewBox"]
+  end
+
+  test "frames every live shape and gives a small drawing the minimum size" do
+    shapes = [ { type: "rectangle", x: 300, y: 200, width: -100, height: -50 }, { type: "ellipse", x: 0, y: 0, width: 20, height: 10 } ]
+    deleted = { type: "rectangle", x: 9000, y: 9000, width: 10, height: 10, isDeleted: true }
+
+    svg = sketch_svg([ *shapes, deleted ])
+    assert_equal "-24 -24 348 248", svg["viewBox"]
+    assert_equal 2, svg.css("g").size
+    assert_equal "-24 -24 240 140", sketch_svg([ shapes.last ])["viewBox"]
+  end
+
+  test "labels a sketch with nothing left to draw" do
+    svg = sketch_svg([ { type: "rectangle", isDeleted: true } ])
+
+    assert_equal "0 0 640 320", svg["viewBox"]
+    expected = { "x" => "320", "y" => "160", "text-anchor" => "middle", "fill" => "#8b867f",
+                 "font-size" => "18", "font-family" => "system-ui, sans-serif" }
+    assert_equal expected, svg.at_css("text").to_h
+    assert_equal "Empty sketch", svg.text
+  end
+
+  test "draws text line by line in the stroke color" do
+    svg = sketch_svg([ { type: "text", x: 5, y: 10, fontSize: 16, strokeColor: "#112233", text: "one\n\n<two>\n" } ])
+
+    expected = { "x" => "5", "y" => "26", "fill" => "#112233", "stroke" => "none",
+                 "font-size" => "16", "font-family" => "system-ui, sans-serif" }
+    assert_equal expected, svg.at_css("text").to_h
+    assert_equal [ [ "0", "one" ], [ "20", "" ], [ "20", "<two>" ], [ "20", "" ] ],
+                 svg.css("tspan").map { |line| [ line["dy"], line.text ] }
+    assert_equal [ "5" ], svg.css("tspan").map { |line| line["x"] }.uniq
+  end
+
+  test "draws text without words or a size as one empty element" do
+    text = sketch_svg([ { type: "text", text: 7 } ]).at_css("text")
+
+    assert_equal %w[20 20], [ text["y"], text["font-size"] ]
+    assert_empty text.children
+  end
+
+  test "draws lines and arrowheads unfilled, with a head that grows with the stroke" do
+    points = [ [ 0, 0 ], [ 100, 0 ] ]
+    svg = sketch_svg([ { type: "arrow", x: 0, y: 0, points:, strokeColor: "#112233", backgroundColor: "#aabbcc", strokeWidth: 5 } ])
+
+    paint = { "stroke" => "#112233", "stroke-width" => "5", "fill" => "none", "stroke-linecap" => "round" }
+    assert_equal [ paint, paint ], svg.css("polyline").map { |line| line.to_h.except("points") }
+    assert_in_delta_all [ 100 - Math.cos(0.55) * 20, Math.sin(0.55) * 20, 100, 0, 100 - Math.cos(0.55) * 20, -Math.sin(0.55) * 20 ],
+                        svg.css("polyline").last["points"]
+    thin = sketch_svg([ { type: "arrow", points:, strokeWidth: 1 } ]).css("polyline").last["points"]
+    assert_in_delta 100 - Math.cos(0.55) * 8, thin.to_f, 0.001
+  end
+
+  test "a line without points draws an empty stroke" do
+    assert_equal [ "" ], sketch_svg([ { type: "line" } ]).css("polyline").map { |line| line["points"] }
   end
 
   test "marks sketches editable only when the viewer gets sketch controls" do
