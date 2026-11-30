@@ -1,37 +1,25 @@
 // Shared by the editor content tests: the real Markdown parser, serializer and
 // schema the document editor builds, and as much of the DOM as they use.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import ts from 'typescript'
 
 const runtime = (globalThis.editorContent = { renderSketch: null })
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
-const isApp = (url) => /\/app\/frontend\/.*\.tsx?$/.test(url)
+const isApp = (url) => /\/app\/frontend\/.*\.ts$/.test(url)
 registerHooks({
   resolve(specifier, context, nextResolve) {
     // Excalidraw only runs in a browser; a test says what it draws.
     if (specifier === './sketch/export') {
       return { url: stub('export const sketchToSvg = (scene) => globalThis.editorContent.renderSketch(scene)'), shortCircuit: true }
     }
-    if (specifier.endsWith('.css')) return { url: stub(''), shortCircuit: true }
     if (/^\.\.?\//.test(specifier) && context.parentURL && isApp(context.parentURL)) {
       const base = path.resolve(path.dirname(fileURLToPath(context.parentURL)), specifier)
-      const file = [`${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')].find(existsSync)
+      const file = [`${base}.ts`, path.join(base, 'index.ts')].find(existsSync)
       if (file) return { url: pathToFileURL(file).href, shortCircuit: true }
     }
     return nextResolve(specifier, context)
-  },
-  // Node cannot strip the types of a class whose constructor declares its fields.
-  load(url, context, nextLoad) {
-    if (!isApp(url)) return nextLoad(url, context)
-    const fileName = fileURLToPath(url)
-    const { outputText } = ts.transpileModule(readFileSync(fileName, 'utf8'), {
-      fileName,
-      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-    })
-    return { format: 'module', source: outputText, shortCircuit: true }
   },
 })
 
@@ -67,10 +55,18 @@ export async function buildEditor() {
     schema, parser, serializer, commands, keymap, pasteRule, editorState, init(Editor.make()), config(async () => {}),
     ...features,
   ]
-  const runners = plugins.map((plugin) => plugin(ctx))
-  const running = Promise.all(runners.map((runner) => runner?.()))
-  // The state, which needs no view, is the last thing the editor builds here.
-  await Promise.race([ctx.wait(core.EditorStateReady), running])
+  // Milkdown leaves a timeout running for every step it waited for, which would keep the test process alive.
+  const timeouts = []
+  const { setTimeout } = globalThis
+  globalThis.setTimeout = (...args) => timeouts[timeouts.push(setTimeout(...args)) - 1]
+  try {
+    const running = Promise.all(plugins.map((plugin) => plugin(ctx)).map((runner) => runner?.()))
+    // The state, which needs no view, is the last thing the editor builds here.
+    await Promise.race([ctx.wait(core.EditorStateReady), running])
+  } finally {
+    globalThis.setTimeout = setTimeout
+    timeouts.forEach((timeout) => timeout.unref())
+  }
   const parse = ctx.get(core.parserCtx)
   return {
     ctx,
@@ -115,7 +111,6 @@ class FakeNode extends EventTarget {
     super()
     Object.assign(this, { nodeType, nodeName, childNodes: [], parentNode: null })
   }
-  get ownerDocument() { return fakeDocument }
   get firstChild() { return this.childNodes[0] ?? null }
   get nextSibling() { return this.#sibling(1) }
   get previousSibling() { return this.#sibling(-1) }
@@ -130,7 +125,6 @@ class FakeNode extends EventTarget {
   appendChild(child) { this.append(child); return child }
   append(...children) {
     for (const child of children) {
-      if (child?.nodeType === 11) { this.append(...child.childNodes); continue }
       const node = typeof child === 'string' ? fakeText(child) : child
       node.parentNode = this
       this.childNodes.push(node)
