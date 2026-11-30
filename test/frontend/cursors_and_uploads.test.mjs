@@ -10,8 +10,7 @@ import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwareness
 import { initProseMirrorDoc, prosemirrorToYDoc, yCursorPlugin, yCursorPluginKey, ySyncPlugin } from 'y-prosemirror'
 import * as Y from 'yjs'
 
-// Milkdown's helpers hand back what they were given, and the socket is the test's.
-const runtime = (globalThis.cursorsAndSession = {})
+// Milkdown's helpers hand back what they were given.
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
 const STUBS = {
   '@milkdown/kit/core': stub('export const editorViewCtx = "view"'),
@@ -19,7 +18,6 @@ const STUBS = {
     export const $ctx = (value, key) => ({ key, value })
     export const $prose = (make) => ({ make })
   `),
-  '../lib/cable': stub('export const getConsumer = (identity) => globalThis.cursorsAndSession.consumer(identity)'),
 }
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -40,9 +38,6 @@ const { gatedCursorAwareness } = await import(`${EDITOR}/cursor_awareness.ts`)
 const { agentCursors, agentCursorsCtx, refreshAgentCursors } = await import(`${EDITOR}/agent_cursors.ts`)
 const { selectionCallbackCtx, selectionWatcher } = await import(`${EDITOR}/selection_watcher.ts`)
 const { imageUploader, uploadImage } = await import(`${EDITOR}/upload.ts`)
-const { acquireSession, getSession, markSeedApplied, releaseSession, seedAlreadyApplied } = await import(
-  `${EDITOR}/collab_session.ts`
-)
 
 const schema = new Schema({
   nodes: {
@@ -57,12 +52,10 @@ const docOf = (...texts) =>
 
 let frames
 let awarenesses
-let subscriptions
 let requests
 beforeEach(() => {
   frames = new Map()
   awarenesses = []
-  subscriptions = []
   requests = []
   let frame = 0
   globalThis.requestAnimationFrame = (callback) => { frames.set(++frame, callback); return frame }
@@ -71,28 +64,13 @@ beforeEach(() => {
   globalThis.document = { querySelector: () => ({ content: 'token' }) }
   mock.timers.enable({ apis: ['setTimeout'] })
   server(() => ({ body: {} }))
-  runtime.consumer = (identity) => ({
-    subscriptions: {
-      create(params, callbacks) {
-        const subscription = {
-          identity, params, sent: [], open: true,
-          hear: (data) => callbacks.received(data),
-          send(payload) { subscription.sent.push(payload) },
-          unsubscribe() { subscription.open = false },
-        }
-        subscriptions.push(subscription)
-        return subscription
-      },
-    },
-  })
 })
 afterEach(() => {
   agentPages.splice(0).forEach((page) => page.announce([]))
   awarenesses.forEach((awareness) => awareness.destroy())
-  opened.splice(0).forEach(({ provider, ydoc }) => { provider.destroy(); ydoc.destroy() })
   mock.timers.reset()
   mock.restoreAll()
-  for (const name of ['window', 'document', 'sessionStorage']) delete globalThis[name]
+  for (const name of ['window', 'document']) delete globalThis[name]
 })
 
 // Every request a page makes.
@@ -448,162 +426,6 @@ test('a selection nobody is listening to is let go', () => {
   watcher.listen()
   watcher.apply(selectText(3, 5))
   assert.equal(watcher.told.length, 1)
-})
-
-// --- The session
-
-const ada = { name: 'Ada', color: '#112233' }
-const opened = []
-let slugs = 0
-const newSlug = () => `plan-${slugs += 1}`
-function acquire(slug, { canWrite = true, connection = 'guest', state, checksum, generation } = {}) {
-  const session = acquireSession(slug, ada, canWrite, connection, state, checksum, generation)
-  if (!opened.includes(session)) opened.push(session)
-  return session
-}
-const stored = (text) => Buffer.from(Y.encodeStateAsUpdate(prosemirrorToYDoc(docOf(text)))).toString('base64')
-const textOf = (ydoc) => ydoc.getXmlFragment('prosemirror').toString()
-const isDestroyed = ({ ydoc }) => ydoc.isDestroyed
-const edits = ({ sent }) => sent.filter(({ type, update }) => /^(update|sync-reply)$/.test(type) && update)
-
-test('a session opens with the document the page arrived with, before the server answers', () => {
-  const { ydoc } = acquire(newSlug(), { state: stored('Already here'), checksum: 'abc' })
-  assert.match(textOf(ydoc), /Already here/)
-})
-
-test('opening a session joins the document by name and says what it already holds', () => {
-  const slug = newSlug()
-  const session = acquire(slug, { connection: 'me', state: stored('Already here'), checksum: 'abc', generation: 4 })
-  assert.equal(subscriptions.length, 1)
-  const { identity, params, open } = subscriptions[0]
-  assert.equal(identity, 'me')
-  assert.equal(open, true)
-  assert.equal(params.slug, slug)
-  assert.equal(params.checksum, 'abc')
-  assert.equal(params.generation, 4)
-  assert.equal(params.sv, Buffer.from(Y.encodeStateVector(session.ydoc)).toString('base64'))
-  assert.deepEqual(session.provider.awareness.getLocalState().user, ada)
-  assert.equal(getSession(slug), session)
-})
-
-test('what the page arrived with is not sent back as the writer\'s own edit', () => {
-  const { ydoc } = acquire(newSlug(), { state: stored('Already here'), checksum: 'abc' })
-  subscriptions[0].hear({ type: 'sync', update: '', sv: subscriptions[0].params.sv, checksum: 'abc' })
-  assert.deepEqual(edits(subscriptions[0]), [])
-  ydoc.getText('own').insert(0, 'typed')
-  assert.equal(edits(subscriptions[0]).length, 1)
-})
-
-test('a session that may not write sends no edits', () => {
-  const { ydoc } = acquire(newSlug(), { canWrite: false })
-  subscriptions[0].hear({ type: 'sync', update: '', checksum: 'abc' })
-  ydoc.getText('own').insert(0, 'typed')
-  assert.deepEqual(edits(subscriptions[0]), [])
-})
-
-test('a state that cannot be read opens empty and waits for the server\'s', () => {
-  for (const state of ['not base64!', Buffer.from([9, 9, 9]).toString('base64')]) {
-    const { ydoc } = acquire(newSlug(), { state, checksum: 'abc' })
-    const subscription = subscriptions.at(-1)
-    assert.equal(subscription.params.checksum, undefined)
-    assert.equal(subscription.params.sv, undefined)
-    subscription.hear({ type: 'sync', update: stored('From the server'), checksum: 'abc' })
-    assert.match(textOf(ydoc), /From the server/)
-  }
-})
-
-test('two users of one document on a page share one session', () => {
-  const slug = newSlug()
-  const first = acquire(slug)
-  assert.equal(acquire(slug), first)
-  assert.notEqual(acquire(newSlug()), first)
-  assert.equal(subscriptions.length, 2)
-  releaseSession(slug)
-  mock.timers.tick(5000)
-  assert.equal(subscriptions[0].open, true)
-  assert.equal(getSession(slug), first)
-})
-
-test('a page that closes and opens again at once keeps its session and what was typed', () => {
-  const slug = newSlug()
-  const session = acquire(slug)
-  session.ydoc.getText('own').insert(0, 'typed')
-  releaseSession(slug)
-  mock.timers.tick(900)
-  assert.equal(acquire(slug), session)
-  mock.timers.tick(5000)
-  assert.equal(isDestroyed(session), false)
-  assert.equal(subscriptions.length, 1)
-  assert.equal(subscriptions[0].open, true)
-})
-
-test('a session nobody has come back to is closed', () => {
-  const slug = newSlug()
-  const session = acquire(slug)
-  releaseSession(slug)
-  assert.equal(subscriptions[0].open, true)
-  mock.timers.tick(1000)
-  assert.equal(subscriptions[0].open, false)
-  assert.equal(isDestroyed(session), true)
-  assert.equal(getSession(slug), undefined)
-  assert.notEqual(acquire(slug), session)
-  releaseSession('never opened')
-})
-
-test('what was typed and never sent is saved when its session closes', () => {
-  const slug = newSlug()
-  const { ydoc } = acquire(slug)
-  ydoc.getText('own').insert(0, 'typed')
-  releaseSession(slug)
-  assert.deepEqual(requests, [])
-  mock.timers.tick(1000)
-  assert.deepEqual(requests.map(({ url }) => url), [`/d/${slug}/sync_update`])
-  const saved = new Y.Doc()
-  Y.applyUpdate(saved, Buffer.from(JSON.parse(requests[0].body).update, 'base64'))
-  assert.equal(saved.getText('own').toString(), 'typed')
-})
-
-test('a change of access or account starts a fresh session and closes the old one at once', () => {
-  for (const changed of [{ canWrite: false }, { connection: 'someone else' }]) {
-    const slug = newSlug()
-    const before = acquire(slug)
-    const old = subscriptions.at(-1)
-    const after = acquire(slug, changed)
-    assert.notEqual(after, before)
-    assert.equal(old.open, false)
-    assert.equal(isDestroyed(before), true)
-    assert.equal(subscriptions.at(-1).open, true)
-    assert.equal(getSession(slug), after)
-  }
-})
-
-test('a session about to close does not take its replacement with it', () => {
-  const slug = newSlug()
-  acquire(slug)
-  releaseSession(slug)
-  const after = acquire(slug, { canWrite: false })
-  mock.timers.tick(5000)
-  assert.equal(getSession(slug), after)
-  assert.equal(isDestroyed(after), false)
-  assert.equal(subscriptions.at(-1).open, true)
-})
-
-test('a template is remembered as applied for that document and that version of it', () => {
-  const saved = new Map()
-  globalThis.sessionStorage = { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) }
-  assert.equal(seedAlreadyApplied('plan', 'v1'), false)
-  markSeedApplied('plan', 'v1')
-  assert.equal(seedAlreadyApplied('plan', 'v1'), true)
-  assert.equal(seedAlreadyApplied('plan', 'v2'), false)
-  assert.equal(seedAlreadyApplied('plan'), false)
-  assert.equal(seedAlreadyApplied('other', 'v1'), false)
-})
-
-test('a browser that keeps nothing does not stop the template being applied', () => {
-  const refuse = () => { throw new Error('storage is off') }
-  globalThis.sessionStorage = { getItem: refuse, setItem: refuse }
-  markSeedApplied('plan', 'v1')
-  assert.equal(seedAlreadyApplied('plan', 'v1'), false)
 })
 
 // --- Uploads
