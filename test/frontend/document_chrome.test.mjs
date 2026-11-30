@@ -155,6 +155,44 @@ test('the review popover stands at the start of a long passage and follows it th
   assert.deepEqual(page.now().liveReviewSpan, { from: 6, to: 37 })
 })
 
+test('chrome that is already open moves to what is selected or pressed next', () => {
+  const page = chrome()
+  const next = { selection: { empty: false, from: 12, to: 16, head: 16 }, comment: { empty: true, from: 18, to: 18, head: 18 } }
+  for (const [target, name] of [[SELECTION, 'selectionPopover'], [CLICKED, 'commentAffordance']]) {
+    page.textAt.selection = { empty: target.kind === 'comment', from: 2, to: 6, head: 6 }
+    page.update({ textTarget: target })
+    const { y } = page.now()[name].position
+    page.textAt.selection = next[target.kind]
+    page.update({ textTarget: { ...target, text: 'others' } })
+    assert.deepEqual([page.shown(), page.now()[name].position.y], [[target.kind], y + 20], name)
+  }
+  page.update({ textTarget: review(4, 8) })
+  const { y } = page.now().reviewPopover.position
+  page.update({ textTarget: review(14, 18) })
+  assert.equal(page.now().reviewPopover.position.y, y + 20)
+})
+
+test('the review popover and the comment form follow their words when the marks around them change', () => {
+  const target = review(4, 8)
+  const page = chrome({ textTarget: target, composerOpen: true, composerAnchor: 'words', getComposerRange: () => ({ from: 2, to: 4 }) })
+  const places = () => [page.now().reviewPopover.position.y, page.now().composerPopover.position.y]
+  const before = places()
+  target.target.now = { from: 14, to: 18 }
+  page.textAt.top += 5
+  page.update({ spans: [] })
+  assert.deepEqual(page.now().liveReviewSpan, { from: 14, to: 18 })
+  assert.deepEqual(places(), [before[0] + 25, before[1] + 5])
+})
+
+test('a comment form opened on other words moves to them', () => {
+  let range = { from: 2, to: 4 }
+  const page = chrome({ composerOpen: true, composerAnchor: 'words', getComposerRange: () => range })
+  const { y } = page.now().composerPopover.position
+  range = { from: 34, to: 36 }
+  page.update({ composerAnchor: 'others' })
+  assert.notEqual(page.now().composerPopover.position.y, y)
+})
+
 test('the review popover closes when its passage is gone', () => {
   const target = review()
   const page = chrome({ textTarget: target })
@@ -214,7 +252,7 @@ test('closed chrome does nothing on scroll, and a waiting move stops with it', (
 // --- Following: everyone's page has the same lines of 100 high. ---
 
 const LINES = 60
-async function reader() {
+async function reader({ opened = true } = {}) {
   const ydoc = new Y.Doc()
   const fragment = ydoc.getXmlFragment('prosemirror')
   fragment.insert(0, Array.from({ length: LINES }, () => {
@@ -238,7 +276,7 @@ async function reader() {
   const handle = { editor: { action: (run) => run({ get: () => view }) }, provider: { awareness, doc: ydoc }, ydoc }
   let follow
   function Reader(props) { follow = useFollowPresence(props.handle); return null }
-  const page = keep(mount(Reader, { handle }))
+  const page = keep(mount(Reader, { handle: opened ? handle : null }))
   const at = async () => {
     page.all('div')
     await null
@@ -250,7 +288,7 @@ async function reader() {
   }
   await at()
   return Object.assign(page, {
-    awareness, at,
+    awareness, at, handle,
     now: () => { page.all('div'); return follow },
     follow: (clientId) => { page.now().toggleFollow(clientId); return page.now().followingClientId },
     following: () => page.now().followingClientId,
@@ -396,6 +434,14 @@ test('your own place is shared while the document is open and withdrawn after', 
   const { peers } = page.now()
   ada.is(BO)
   assert.equal(page.now().peers, peers)
+})
+
+test('your own place is shared once the editor is there, and not before', async () => {
+  const page = await reader({ opened: false })
+  assert.equal(page.awareness.getLocalState().viewport, undefined)
+  page.update({ handle: page.handle })
+  await page.at()
+  assert.ok(page.awareness.getLocalState().viewport.anchor)
 })
 
 // --- The width handle: a page that shows the saved width as far as it fits. ---
