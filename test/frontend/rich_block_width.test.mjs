@@ -285,12 +285,14 @@ test('a press captures the pointer before it reads geometry, and announces nothi
 })
 
 test('only the main button starts a drag', () => {
-  const { handle } = handled()
-  assert.deepEqual(press(handle, 300, { button: 2 }), [])
-  move(handle, 200)
-  fire(handle, 'pointerup', { pointerId: 1 })
-  assert.deepEqual(log, [])
-  assert.equal(handle.className, 'rich-block-width-handle')
+  for (const button of [1, 2]) {
+    const { handle } = handled()
+    assert.deepEqual(press(handle, 300, { button }), [])
+    move(handle, 200)
+    fire(handle, 'pointerup', { pointerId: 1 })
+    assert.deepEqual(log, [])
+    assert.equal(handle.className, 'rich-block-width-handle')
+  }
 })
 
 test('a review-aligned drag follows the pointer one to one, to the left', () => {

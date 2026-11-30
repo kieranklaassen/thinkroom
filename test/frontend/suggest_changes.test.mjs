@@ -467,6 +467,16 @@ test('underlined or struck HTML that is not a suggestion, or never ends, is left
   }
 })
 
+test('a suggestion that never ends does not hide the ones after it', () => {
+  const source = `a <ins data-suggestion-id="x" data-author="Cy">b ${bos('del', 'c')} d`
+  const doc = parse(source)
+  assert.deepEqual(
+    collectInlineSuggestions(doc).map(({ id, author, insertedText, deletedText }) => [id, author, insertedText, deletedText]),
+    [['bo-1', 'Bo', '', 'c']],
+  )
+  assert.equal(serialize(doc), source)
+})
+
 test('in HTML a suggestion keeps its id and author, and plain <ins> and <del> are not suggestions', () => {
   // Just enough of an element for ProseMirror to match its parse rules: tag and data attributes.
   const element = (tag, attributes = {}) => ({
