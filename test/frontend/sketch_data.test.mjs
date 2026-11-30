@@ -192,7 +192,11 @@ test('a sketch reaches a collaborator through the shared document unchanged', ()
 test('a sketch written to the page as HTML is read back whole, and a damaged one is not read', () => {
   const { toDOM, parseDOM } = schema.nodes.thinkroomSketch.spec
   const data = sketch('html')
-  const [, attributes] = toDOM(node(data))
+  const [tag, attributes] = toDOM(node(data))
+  // What the parse rule looks for is what is written.
+  assert.equal(parseDOM[0].tag, 'figure[data-thinkroom-sketch]')
+  assert.equal(tag, 'figure')
+  assert.ok('data-thinkroom-sketch' in attributes)
   const dataset = Object.fromEntries(Object.entries(attributes).map(([name, value]) =>
     [name.replace(/^data-/, '').replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]))
   assert.deepEqual(parseDOM[0].getAttrs({ dataset }), attrsFromSketchData(data))
@@ -391,8 +395,10 @@ test('a portable figure is a described picture, and the picture on the page is l
 test('copied rich text carries the sketch as a picture without its source, and everything else as before', () => {
   const copied = (doc) => portable.portableClipboardSerializer(schema)
     .serializeFragment(doc.content, { document: fakeDocument }).outerHTML
-  const html = copied(docOf(para('Before'), node(sketch('own-id'))))
-  assert.match(html, /^<p[^>]*>Before<\/p><figure><svg /)
+  const bold = schema.text('bold', [schema.marks.strong.create()])
+  const before = schema.node('paragraph', null, [schema.text('Before '), bold])
+  const html = copied(docOf(before, node(sketch('own-id'))))
+  assert.match(html, /^<p[^>]*>Before <strong[^>]*>bold<\/strong><\/p><figure><svg /)
   assert.ok(html.includes('Start'))
   assert.ok(html.includes('<figcaption>The flow</figcaption>'))
   for (const source of ['own-id', 'excalidraw', 'data-scene', 'elements']) assert.ok(!html.includes(source), source)

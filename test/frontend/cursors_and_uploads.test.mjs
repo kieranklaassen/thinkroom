@@ -60,10 +60,7 @@ beforeEach(() => {
   let frame = 0
   globalThis.requestAnimationFrame = (callback) => { frames.set(++frame, callback); return frame }
   globalThis.cancelAnimationFrame = (id) => frames.delete(id)
-  globalThis.window = new EventTarget()
-  globalThis.document = { querySelector: () => ({ content: 'token' }) }
   mock.timers.enable({ apis: ['setTimeout'] })
-  server(() => ({ body: {} }))
 })
 afterEach(() => {
   agentPages.splice(0).forEach((page) => page.announce([]))
@@ -76,8 +73,8 @@ afterEach(() => {
 // Every request a page makes.
 function server(answer) {
   mock.method(globalThis, 'fetch', async (url, init) => {
-    const file = typeof init.body === 'string' ? null : init.body.get('file')
-    requests.push({ url, method: init.method, headers: new Headers(init.headers), file, body: file ? null : init.body })
+    const file = init.body.get('file')
+    requests.push({ url, method: init.method, headers: new Headers(init.headers), file })
     const { status = 200, body, wait } = answer(file)
     await wait
     return new Response(JSON.stringify(body), { status })
@@ -325,9 +322,10 @@ function agentPage(...texts) {
       page.drawn.get(spec.key).node.children[0].textContent,
       page.state.doc.textBetween(from, page.state.doc.content.size, '|'),
     ]),
+    heard,
     watched: () => watching.size + heard[0].size + heard[1].size,
-    /** The labels still being watched. */
-    labels: () => [...new Set([...watching].flatMap((observer) => [...observer.elements]))]
+    /** The labels still being watched, once for each observer that watches them. */
+    labels: () => [...watching].flatMap((observer) => [...observer.elements])
       .filter((one) => one.textContent).map((one) => one.textContent),
   }
   slots.set('view', page)
@@ -373,10 +371,12 @@ test('the page is watched while an agent\'s cursor is shown, and not after the l
   const page = agentPage('The quick fox')
   assert.equal(page.watched(), 0)
   page.announce([{ name: 'Scout', location: 'quick' }, { name: 'Editor', location: 'fox' }])
-  assert.deepEqual(page.labels().sort(), ['✦ Editor', '✦ Scout'])
+  assert.deepEqual(page.heard.map((types) => [...types].sort()), [['resize'], ['scroll', 'transitionend']])
+  // Their size and whether they are in view.
+  assert.deepEqual(page.labels().sort(), ['✦ Editor', '✦ Editor', '✦ Scout', '✦ Scout'])
   assert.equal(frames.size, 1)
   page.announce([{ name: 'Editor', location: 'fox' }])
-  assert.deepEqual(page.labels(), ['✦ Editor'])
+  assert.deepEqual(page.labels(), ['✦ Editor', '✦ Editor'])
   page.announce([])
   assert.equal(page.watched(), 0)
   assert.equal(frames.size, 0)
