@@ -16,7 +16,7 @@ const STUBS = {
   '@inertiajs/react': capture('Link'),
   '@ruby-native/react': stub('export const nativeHaptic = () => ({})'),
   '../editor/comment_anchors': stub('export const findCommentAnchorRange = (doc, anchor) => (doc.includes(anchor) ? {} : null)'),
-  '../editor/document_export': stub('export const printDocument = () => {}'),
+  '../editor/document_export': stub('export const printDocument = () => { globalThis.documentPageParts.printed = true }'),
   './header_menu': capture('HeaderMenu'),
   './identity_chip': capture('IdentityChip'),
   './mode_control': capture('ModeControl'),
@@ -153,4 +153,39 @@ test('the header gives each control its own handlers and state', () => {
     onToggleFocus: 'onToggleFocus', slug: 'doc', ownership: { link_access: 'comment', yours: true }, claimerName: 'Ada',
     account: null, feedbackAutomationEnabled: true,
   })
+})
+
+test('the header leads home, and shows the mode the document is in and those there are', () => {
+  header({ effectiveMode: 'suggest', modeLocked: true })
+  const { Link, ModeControl } = globalThis.documentPageParts
+  assert.deepEqual([Link.href, Link['aria-label']], ['/', 'Home'])
+  assert.deepEqual([ModeControl.mode, ModeControl.availableModes, ModeControl.locked], ['suggest', ['edit', 'read'], true])
+})
+
+test('the header shows who is here, closer together on a phone, and whom the reader follows', () => {
+  const people = { peers: ['Bo'], presences: ['Scout'], followingClientId: 7 }
+  for (const isMobile of [false, true]) {
+    header({ ...people, isMobile })
+    const { humans, agents, compact, followingClientId } = globalThis.documentPageParts.PresenceBar
+    assert.deepEqual([humans, agents, compact, followingClientId], [['Bo'], ['Scout'], isMobile, 7])
+  }
+})
+
+test('printing from the header prints the document', () => {
+  globalThis.documentPageParts.printed = false
+  header({})
+  assert.equal(globalThis.documentPageParts.printed, false)
+  globalThis.documentPageParts.SharePopover.onPrint()
+  assert.equal(globalThis.documentPageParts.printed, true)
+})
+
+test('pressing accept-all accepts them all, once for each press', () => {
+  let accepted = 0
+  const within = (node) => [node, ...[node?.props?.children].flat(Infinity).flatMap((child) => (child?.props ? within(child) : []))]
+  const top = DocumentHeader({ presences: [], identity: {}, viewer: {}, ownership: {}, acceptAllCount: 2, onAcceptAll: async () => { accepted += 1 } })
+  const { onClick } = within(top).find((node) => node.props.className === 'accept-all-button').props
+  for (const times of [1, 2]) {
+    onClick()
+    assert.equal(accepted, times)
+  }
 })
