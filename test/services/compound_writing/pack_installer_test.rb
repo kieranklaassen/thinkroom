@@ -167,7 +167,6 @@ class CompoundWriting::PackInstallerTest < ActiveSupport::TestCase
     winner = nil
     fetcher = FetcherDouble.new(sha: "a" * 40, marketplace: MARKETPLACE, files:)
     rival = FetcherDouble.new(sha: "a" * 40, marketplace: MARKETPLACE, files: files.except("skills/bluff/SKILL.md"))
-    # The rival finishes while this install is still downloading.
     fetcher.define_singleton_method(:source_tree) do |source, head:|
       winner = CompoundWriting::PackInstaller.install!("acme/lenses", fetcher: rival)
       super(source, head:)
@@ -195,8 +194,10 @@ class CompoundWriting::PackInstallerTest < ActiveSupport::TestCase
   def without_uniqueness_check(model, attribute)
     validator = model.validators_on(attribute).grep(ActiveRecord::Validations::UniquenessValidator).sole
     validator.define_singleton_method(:validate_each) { |*| }
-    yield
-  ensure
-    validator.singleton_class.remove_method(:validate_each)
+    begin
+      yield
+    ensure
+      validator.singleton_class.remove_method(:validate_each)
+    end
   end
 end

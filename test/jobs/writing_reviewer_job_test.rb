@@ -135,7 +135,7 @@ class WritingReviewerJobTest < ActiveJob::TestCase
 
   test "a pass replaced while nothing was flagged is not asked about its next paragraph" do
     pass = start("cw-ai-check")
-    asked = judge_once { pass.destroy! }
+    asked = flag_nothing { pass.destroy! }
 
     assert_nothing_raised { WritingReviewerJob.perform_now(pass.id, AI) }
 
@@ -145,7 +145,7 @@ class WritingReviewerJobTest < ActiveJob::TestCase
 
   test "a pass replaced during its last paragraph is not asked about the whole text" do
     pass = WritingPass.start!(document: @document, requested_by_name: "A", lenses: [ two_scope_lens ], paragraphs: [ { text: "One plain sentence here." } ])
-    asked = judge_once { pass.destroy! }
+    asked = flag_nothing { pass.destroy! }
 
     assert_nothing_raised { WritingReviewerJob.perform_now(pass.id, two_scope_lens.key) }
 
@@ -154,7 +154,7 @@ class WritingReviewerJobTest < ActiveJob::TestCase
 
   test "a pass that is kept is asked about its paragraphs and then the whole text" do
     pass = WritingPass.start!(document: @document, requested_by_name: "A", lenses: [ two_scope_lens ], paragraphs: [ { text: "One plain sentence here." } ])
-    asked = judge_once { nil }
+    asked = flag_nothing
 
     WritingReviewerJob.perform_now(pass.id, two_scope_lens.key)
 
@@ -165,7 +165,7 @@ class WritingReviewerJobTest < ActiveJob::TestCase
   test "a judge failure after the pass was replaced exits quietly" do
     [ CompoundWriting::JudgeError.new("RateLimitError: slow down"), NoMethodError.new("undefined method for nil") ].each do |failure|
       pass = WritingPass.start!(document: Document.create!(title: "Doc"), requested_by_name: "A", lenses: compound_lenses("cw-ai-check"), paragraphs: PARAGRAPHS)
-      judge_once do
+      flag_nothing do
         pass.destroy!
         raise failure
       end
@@ -179,12 +179,12 @@ class WritingReviewerJobTest < ActiveJob::TestCase
 
   # Flags nothing, runs the block on the first question batch, and returns the
   # states it was asked about.
-  def judge_once(&block)
+  def flag_nothing(&block)
     asked = []
     judge = Object.new
     judge.define_singleton_method(:judge) do |state:, nouls:|
       asked << state
-      block.call if asked.one?
+      block&.call if asked.one?
       Array.new(nouls.size, 0.0)
     end
     CompoundWriting.judge = judge

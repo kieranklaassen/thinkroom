@@ -206,10 +206,9 @@ class WritingPassTest < ActiveSupport::TestCase
     assert_match(/limit 60,000 characters/, error.message)
   end
 
-  test "prepare_paragraphs drops entries that are not paragraphs" do
+  test "prepare_paragraphs drops entries that are not paragraphs and keeps the others' places" do
     paragraphs, words = WritingPass.prepare_paragraphs([ "loose text", 7, nil, { "text" => "kept" } ])
 
-    # The surviving paragraph's index is its place in what the client sent.
     assert_equal [ { "index" => 3, "kind" => "paragraph", "text" => "kept" } ], paragraphs
     assert_equal 1, words
   end

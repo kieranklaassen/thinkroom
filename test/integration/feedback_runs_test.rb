@@ -219,15 +219,14 @@ class FeedbackRunsTest < ActionDispatch::IntegrationTest
   test "an upload that loses the insert to an identical one answers with the winner and launches nothing" do
     user = sign_in
     winner = nil
-    # The rival row lands right after this request looked for one and found none.
-    rival = lambda do |*, payload|
+    insert_winner_after_first_lookup = lambda do |*, payload|
       next unless payload[:name] == "FeedbackRun Load" && winner.nil?
 
       winner = :inserting
       winner = user.feedback_runs.create!(client_session_id: "session-123", status: "running", cursor_agent_id: "bc-winner")
     end
 
-    ActiveSupport::Notifications.subscribed(rival, "sql.active_record") do
+    ActiveSupport::Notifications.subscribed(insert_winner_after_first_lookup, "sql.active_record") do
       without_uniqueness_check(FeedbackRun, :client_session_id) { post feedback_runs_path, params: archive_params }
     end
 
@@ -246,9 +245,11 @@ class FeedbackRunsTest < ActionDispatch::IntegrationTest
   def without_uniqueness_check(model, attribute)
     validator = model.validators_on(attribute).grep(ActiveRecord::Validations::UniquenessValidator).sole
     validator.define_singleton_method(:validate_each) { |*| }
-    yield
-  ensure
-    validator.singleton_class.remove_method(:validate_each)
+    begin
+      yield
+    ensure
+      validator.singleton_class.remove_method(:validate_each)
+    end
   end
 
   def sign_in(email: "maintainer@example.com")
