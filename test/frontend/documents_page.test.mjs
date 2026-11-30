@@ -10,6 +10,7 @@ const load = loadApp({
     export const Link = ({ prefetch, ...props }) => ({ type: 'a', props })
     export const router = {
       reload: (options) => r.visit('reload', undefined, undefined, options),
+      post: (url, data, options) => r.visit('post', url, data, options),
       patch: (url, data, options) => r.visit('patch', url, data, options),
       delete: (url, options) => r.visit('delete', url, undefined, options),
       replaceProp: (name, value) => r.replaceProp(name, value),
@@ -335,6 +336,17 @@ test('the page last read is offered first, and not again among the shared ones',
   assert.deepEqual([page.group('continue-heading'), page.group('shared-heading')], [undefined, undefined])
 })
 
+test('a shared page nobody owns can be claimed, and says so when that fails', () => {
+  const page = index({ recent: [doc('a', { yours: false, claimable: true, owner_name: 'Bo' })] })
+  const button = () => page.find('.notebook-claim')
+  assert.deepEqual([button().text, button().props.title, page.find('.shared-owner')], ['Claim', 'Make this document yours', undefined])
+  page.press(button())
+  assert.deepEqual([lastVisit().url, lastVisit().data, lastVisit().options.only], ['/d/a/claim', { name: 'Ada Lovelace' }, LISTS])
+  assert.deepEqual([button().text, button().props.disabled], ['Claiming…', true])
+  lastVisit().refuse({ claim: 'taken' })
+  assert.deepEqual([button().text, button().props.disabled], ['Try again', false])
+})
+
 test('a shared page can be pinned and shows that it is', () => {
   const page = index({ recent: [doc('a', { yours: false })] })
   const star = () => page.find('.shared-row').querySelector('.pin-star')
@@ -458,6 +470,16 @@ test('New page asks for one without leaving the page, and cannot be pressed agai
   assert.deepEqual([button().text, button().props.disabled], ['Creating…', true])
 })
 
+test('New page works as a plain form before the page script runs', () => {
+  const page = index({ csrf_token: 'token', viewer: { name: null, guest_name: 'Guest Fox', guest: true, account: null } })
+  const form = page.find('form')
+  assert.deepEqual([form.props.action, form.props.method], ['/documents', 'post'])
+  const fields = () => form.querySelectorAll('input').map(({ props }) => [props.type, props.name, props.value])
+  assert.deepEqual(fields(), [['hidden', 'authenticity_token', 'token'], ['hidden', 'name', 'Guest Fox']])
+  page.update({ viewer: { name: 'Ada', guest_name: 'Guest Fox', guest: true, account: null } })
+  assert.deepEqual(fields()[1], ['hidden', 'name', 'Ada'])
+})
+
 test('the agent prompt is copied and said to be; a refused copy shows the text to copy by hand', async () => {
   let copied
   clipboard(async (text) => { copied = text })
@@ -503,6 +525,16 @@ test('what the app\'s own menu and button press is on the page', () => {
   runtime.client = false
   page.update()
   assert.deepEqual([items()['Send feedback'], page.find('.feedback-button')], [undefined, undefined])
+})
+
+test('the wordmark leads home, and the footer to the source and its author', () => {
+  const page = index()
+  const links = (place) => page.find(place).querySelectorAll('a').map(({ text, props }) => [text, props.href, props.target, props.rel])
+  assert.deepEqual(links('.notebook-bar'), [['Thinkroom', '/', undefined, undefined]])
+  assert.deepEqual(links('.landing-footer'), [
+    ['Open source on GitHub★', 'https://github.com/kieranklaassen/thinkroom', '_blank', 'noreferrer'],
+    ['Kieran Klaassen', 'https://github.com/kieranklaassen', '_blank', 'noreferrer'],
+  ])
 })
 
 test('the demo is offered only to those who have it among their recent pages', () => {
