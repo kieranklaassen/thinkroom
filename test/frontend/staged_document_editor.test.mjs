@@ -32,8 +32,9 @@ beforeEach(() => {
   Object.assign(runtime, { log: [], editor: null })
   mock.timers.enable({ apis: ['setTimeout'] })
   document.querySelectorAll = (selector) => {
-    assert.match(selector, /^\.doc-live-editor .*\bimg\[src\]$/, 'only the live editor\'s own images count')
-    return images.filter(({ src }) => src)
+    const live = selector.includes('.doc-live-editor')
+    const withSource = selector.includes('[src]')
+    return images.filter((img) => (img.live || !live) && (img.src || !withSource))
   }
 })
 afterEach(() => {
@@ -42,8 +43,8 @@ afterEach(() => {
   for (const name of ['window', 'document']) delete globalThis[name]
 })
 
-function image({ complete = false, src = '/a.png' } = {}) {
-  const img = Object.assign(new EventTarget(), { complete, src })
+function image({ complete = false, src = '/a.png', live = true } = {}) {
+  const img = Object.assign(new EventTarget(), { complete, src, live })
   images.push(img)
   return { load: () => img.dispatchEvent(new Event('load')), fail: () => img.dispatchEvent(new Event('error')) }
 }
@@ -111,9 +112,10 @@ test('the page\'s latest callback is the one told the editor came or went', asyn
   assert.equal(page.handles.length, before)
 })
 
-test('images that are there already, and the editor\'s own separators, are not waited for', async () => {
+test('images that are there already, the preview\'s, and the editor\'s own separators are not waited for', async () => {
   image({ complete: true })
   image({ src: '' })
+  image({ live: false })
   assert.equal(await open().ready(), 'revealing')
 })
 
