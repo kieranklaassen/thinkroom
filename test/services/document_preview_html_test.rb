@@ -541,4 +541,50 @@ class DocumentPreviewHtmlTest < ActiveSupport::TestCase
     assert_equal 0, DocumentPreviewHtml.block_count("")
     assert_equal 0, DocumentPreviewHtml.block_count(nil)
   end
+
+  test "marks only the Mermaid fence among other code blocks and childless elements" do
+    content = "```mermaid\ngraph TD\n```\n\n---\n\n    indented code\n\n```ruby\nputs 1\n```\n\n> ```mermaid\n> graph LR\n> ```"
+    html = Nokogiri::HTML5.fragment(DocumentPreviewHtml.call(format: "markdown", content:))
+
+    assert_equal 2, html.css("figure.mermaid-diagram").size
+    assert_equal 1, html.css("blockquote figure.mermaid-diagram").size
+    assert_equal [ "indented code", "puts 1" ], html.css("pre").map { |pre| pre.text.strip }
+  end
+
+  test "sizes a Mermaid figure from the first code inside its block, however deep" do
+    size = lambda do |inner|
+      hints = { DocumentPreviewHtml.mermaid_source_hash("graph TD") => 240, DocumentPreviewHtml.mermaid_source_hash("graph LR") => 360 }
+      html = DocumentPreviewHtml.call(format: "html", content: %(<pre data-language="mermaid">#{inner}</pre>), render_hints: { "mermaid" => hints })
+      Nokogiri::HTML5.fragment(html).at_css("figure.mermaid-diagram")["style"]
+    end
+
+    assert_equal "min-height: 240px", size.("<code>graph TD</code>")
+    assert_equal "min-height: 240px", size.("note <span>one</span><span><em>two</em><code>graph TD\n</code></span><code>graph LR</code>")
+    assert_nil size.("<span>graph TD</span>"), "no code, so no source to look up"
+    assert_nil size.("")
+  end
+
+  test "counts a read-only Mermaid figure that ends the document as the editor does" do
+    content = "Intro\n\n```mermaid\ngraph TD\n```"
+
+    # The diagram, the intro, and the paragraph the trailing plugin adds.
+    [ true, false ].each do |editable|
+      assert_equal 3, DocumentPreviewHtml.block_count(DocumentPreviewHtml.call(format: "markdown", content:, editable:)), "editable: #{editable}"
+    end
+  end
+
+  test "leaves an image served from any other upload address unsized" do
+    blob = ActiveStorage::Blob.create_and_upload!(
+      io: StringIO.new("\x89PNG\r\n\x1A\nother"), filename: "other.png", content_type: "image/png"
+    )
+    blob.update!(metadata: blob.metadata.merge("width" => 640, "height" => 360))
+    # A resized copy does not have the stored file's size.
+    sources = [ "representations/redirect/#{blob.signed_id}/variation/y.png", "disk/#{blob.signed_id}/y.png", "blobs/redirect/y.png" ]
+      .map { |path| "/rails/active_storage/#{path}" }
+    content = "<p>#{sources.map { |src| %(<img src="#{src}">) }.join}</p>"
+    images = Nokogiri::HTML5.fragment(DocumentPreviewHtml.call(format: "html", content:)).css("img[src]")
+
+    assert_equal sources, images.map { |img| img["src"] }
+    assert_equal [ nil ] * 6, images.flat_map { |img| [ img["width"], img["height"] ] }
+  end
 end

@@ -147,4 +147,35 @@ class CompoundWriting::LensBuilderTest < ActiveSupport::TestCase
   test "a plugin with no lens-yielding skill is an error" do
     assert_raises(CompoundWriting::LensBuilder::Invalid) { CompoundWriting::LensBuilder.build({ "README.md" => "x" }, pack_name: "acme", marketplace: "acme/lenses") }
   end
+
+  test "a sidecar that is not YAML or not a mapping names the skill it sits beside" do
+    { "questions: [unclosed" => /jev\.yml is not valid YAML/, "- just\n- a list\n" => /must be a mapping/, "only text" => /must be a mapping/, "" => /must be a mapping/ }.each do |sidecar, reason|
+      error = build_error("skills/wander/SKILL.md" => skill("wander"), "skills/wander/jev.yml" => sidecar)
+
+      assert_match reason, error.message, sidecar.inspect
+      assert error.message.start_with?("skills/wander/SKILL.md: "), error.message
+    end
+  end
+
+  test "a skill with no usable description yields no generated lens" do
+    [ "---\nname: wander\n---\n", %(---\nname: wander\ndescription: "  \\u200B "\n---\n) ].each do |markdown|
+      error = build_error("skills/wander/SKILL.md" => markdown)
+
+      assert_match(%r{\Askills/wander/SKILL\.md: SKILL\.md has no description}, error.message)
+    end
+  end
+
+  test "a skill whose frontmatter is missing or malformed is a readable error" do
+    [ "# No frontmatter\n", "---\nname: [unclosed\n---\n", "\xFF\xFE" ].each do |markdown|
+      error = build_error("skills/wander/SKILL.md" => markdown)
+
+      assert_match(%r{\Askills/wander/SKILL\.md: cannot read frontmatter}, error.message)
+    end
+  end
+
+  private
+
+  def build_error(files)
+    assert_raises(CompoundWriting::LensBuilder::Invalid) { CompoundWriting::LensBuilder.build(files, pack_name: "acme", marketplace: "acme/lenses") }
+  end
 end

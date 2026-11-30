@@ -71,4 +71,25 @@ class YjsAwarenessCacheTest < ActiveSupport::TestCase
     assert_nil YjsAwarenessCache.extract_client_id("\x80".b)
     assert_nil YjsAwarenessCache.extract_client_id("".b)
   end
+
+  test "active_client_id? ignores other ids, other documents, and entries with no id" do
+    YjsAwarenessCache.put(1, "sub-a", update: "AAA=", cid: "cid-a", client_id: nil)
+    YjsAwarenessCache.put(1, "sub-b", update: "BBB=", cid: "cid-b", client_id: 101)
+    YjsAwarenessCache.put(1, "sub-c", update: "CCC=", cid: "cid-c", client_id: 202)
+    YjsAwarenessCache.put(2, "sub-d", update: "DDD=", cid: "cid-d", client_id: 303)
+
+    assert YjsAwarenessCache.active_client_id?(1, 101)
+    assert YjsAwarenessCache.active_client_id?(1, 202)
+    assert_not YjsAwarenessCache.active_client_id?(1, 303)
+    assert_not YjsAwarenessCache.active_client_id?(1, nil)
+    assert_not YjsAwarenessCache.active_client_id?(3, 101)
+  end
+
+  test "extract_client_id reads the largest id a browser can send and refuses an endless one" do
+    largest = (2**53) - 1
+    assert_equal largest, YjsAwarenessCache.extract_client_id(awareness_bytes_for(largest))
+
+    assert_nil YjsAwarenessCache.extract_client_id("\x01".b + ("\x80".b * 10) + "\x01".b)
+    assert_nil YjsAwarenessCache.extract_client_id("\x01".b + ("\xff".b * 200) + "\x01".b)
+  end
 end
