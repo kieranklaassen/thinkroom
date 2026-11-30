@@ -428,7 +428,7 @@ test('a chosen background shows and is kept for the next visit', () => {
 
 test('opening the page keeps the reader\'s time zone once, and nothing when the browser has none', (t) => {
   let timeZone = 'Europe/Amsterdam'
-  t.mock.method(Intl, 'DateTimeFormat', () => ({ resolvedOptions: () => ({ timeZone }) }))
+  t.mock.method(Intl, 'DateTimeFormat', function format() { return { resolvedOptions: () => ({ timeZone }) } })
   const page = index()
   page.update({ day_part: 'evening' })
   assert.deepEqual(runtime.cookies, [['pruf_tz', 'Europe/Amsterdam']])

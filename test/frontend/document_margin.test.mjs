@@ -645,7 +645,7 @@ test('an empty panel says whether nothing happened or nothing matches', () => {
   assert.match(page.text(), /No decisions in/)
 })
 
-test('the panel shows six rows until it is expanded', () => {
+test('the panel shows six rows until it is expanded, and its button says which', () => {
   const list = Array.from({ length: 7 }, (_, index) => activity(7 - index, 61))
   const page = activityPanel(list.slice(0, 6))
   assert.equal(page.rows().length, 6)
@@ -654,10 +654,12 @@ test('the panel shows six rows until it is expanded', () => {
   assert.equal(page.rows().length, 6)
   assert.match(page.rows()[0], /detail 7/)
   assert.equal(page.find('.activity-expander').text, 'Show all 7 groups')
+  assert.equal(page.find('.activity-expander').props['aria-expanded'], false)
   page.press(page.find('.activity-expander'))
   page.update({ expanded: true })
   assert.equal(page.rows().length, 7)
   assert.equal(page.find('.activity-expander').text, 'Show fewer')
+  assert.equal(page.find('.activity-expander').props['aria-expanded'], true)
   page.press(page.find('.activity-expander'))
   assert.deepEqual(page.calls, [['onExpandedChange', true], ['onExpandedChange', false]])
 })
@@ -683,11 +685,4 @@ test('each action is worded for one and, where it can be, for several', () => {
     ['ran_writing_reviewers', 'ran the writing reviewers', 'ran the writing reviewers ×2'],
   ]) assert.deepEqual([worded(action, 1), worded(action, 2)], [one, two])
   assert.equal(worded('renamed', 2), 'renamed ×2')
-})
-
-test('the button for the rest of the rows says whether they are shown', () => {
-  const page = activityPanel(Array.from({ length: 7 }, (_, index) => activity(7 - index, 61)))
-  assert.equal(page.find('.activity-expander').props['aria-expanded'], false)
-  page.update({ expanded: true })
-  assert.equal(page.find('.activity-expander').props['aria-expanded'], true)
 })

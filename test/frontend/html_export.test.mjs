@@ -115,7 +115,7 @@ test('an exported page holds the whole text and nothing about who wrote it', asy
     'One <span data-highlighter data-color="blue">**bold**</span> <ins data-suggestion-id="s1" data-author="Ada">added</ins> end.\n',
   ].join('\n'))
   const marked = textRuns(doc)
-  assert.ok(marked.some((run) => run.includes('provenance')))
+  for (const mark of ['provenance', 'highlighter', 'insertion']) assert.ok(marked.some((run) => run.includes(mark)), mark)
   const html = body(await exportedDocumentHtml(editor, 'Plan'))
   assert.match(html, />A heading<\/h1><p>One <strong>bold<\/strong> added end\.<\/p>/)
   assert.doesNotMatch(html, /Ada|data-provenance|data-highlighter|suggestion/)
