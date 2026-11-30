@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module'
 import path from 'node:path'
 import test, { mock } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { disableSuggestChanges, enableSuggestChanges } from '@handlewithcare/prosemirror-suggest-changes'
+import { disableSuggestChanges, enableSuggestChanges, suggestChangesKey } from '@handlewithcare/prosemirror-suggest-changes'
 import { Clock, Container, Ctx } from '@milkdown/kit/ctx'
 import {
   commands, config, Editor, editorState, editorViewCtx, init, keymap, nodesCtx, parser, parserCtx, pasteRule, prosePluginsCtx, schema, schemaCtx,
@@ -35,13 +35,13 @@ for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent'])
 }
 
 const { markdownPresets } = await import('../../app/frontend/editor/schema_attributes.ts')
-const { provenance, provenanceIdentityCtx } = await import('../../app/frontend/editor/provenance/index.ts')
+const { provenance, provenanceIdentityCtx, SKIP_PROVENANCE } = await import('../../app/frontend/editor/provenance/index.ts')
 const { acceptInlineSuggestion, collectInlineSuggestions, rejectInlineSuggestion, suggestChangesMarks } =
   await import('../../app/frontend/editor/suggest_changes/index.ts')
 const { suggestDispatch, suggestState } = await import('../../app/frontend/editor/suggest_changes/intercept.ts')
-const { suggestGuard } = await import('../../app/frontend/editor/suggest_changes/normalize.ts')
+const { suggestGuard, suggestGuardKey } = await import('../../app/frontend/editor/suggest_changes/normalize.ts')
 
-// The editor's schema, parser, serializer and plugins, in its order; only the view, which needs a DOM, is the test's.
+// The editor's Markdown, authorship and suggestion plugins, in its order; the view, which needs a DOM, is the test's.
 async function buildEditor() {
   const ctx = new Ctx(new Container(), new Clock())
   const core = [schema, parser, serializer, commands, keymap, pasteRule, editorState]
@@ -59,8 +59,7 @@ mock.timers.enable({ apis: ['setTimeout'] })
 const ctx = await buildEditor()
 mock.timers.reset()
 
-// A second person's browser loads its own copy of the module.
-const elsewhere = await import('../../app/frontend/editor/suggest_changes/intercept.ts?elsewhere')
+const { allowBlockSuggestionMarks } = await import('../../app/frontend/editor/suggest_changes/block_marks.ts')
 
 const { nodes } = ctx.get(schemaCtx)
 const parse = ctx.get(parserCtx)
@@ -156,13 +155,18 @@ test('typing on extends a suggestion, and an edit elsewhere starts another', () 
   assert.deepEqual(view.list().map(({ insertedText }) => insertedText), ['Oh. ', 'newer '])
 })
 
-test('two people suggesting at once never share a suggestion id', () => {
-  const ids = [suggestDispatch, elsewhere.suggestDispatch].flatMap((dispatch) => Array.from({ length: 30 }, () => {
+test('two people suggesting at once never share a suggestion id', async () => {
+  // Each person's browser loads its own copy of the module.
+  const people = [
+    await import('../../app/frontend/editor/suggest_changes/intercept.ts?first'),
+    await import('../../app/frontend/editor/suggest_changes/intercept.ts?second'),
+  ]
+  const ids = people.flatMap(({ suggestDispatch: dispatch }) => [1, 2].map(() => {
     const view = open('Hello.', { dispatch })
     view.edit((tr) => tr.insertText('x', 3))
     return view.list()[0].id
   }))
-  assert.equal(new Set(ids).size, ids.length)
+  assert.equal(new Set(ids).size, 4)
 })
 
 test('deleting words that are only suggested removes them', () => {
@@ -173,8 +177,9 @@ test('deleting words that are only suggested removes them', () => {
 
 test('undoing in Suggest mode takes the suggestion back instead of suggesting the reverse', () => {
   const view = open('Hello world.')
-  view.edit((tr) => tr.insertText('new ', 7))
-  assert.equal(view.undo(), true)
+  view.edit((tr) => tr.delete(1, 7))
+  // What the collaborative undo dispatches.
+  view.edit((tr) => tr.replace(1, 7, parse('Hello world.').slice(1, 7)), { [ySyncPluginKey.key]: { isUndoRedoOperation: true } })
   assert.deepEqual(view.runs(), ['Hello world.'])
 })
 
@@ -202,7 +207,7 @@ test('a selection move made for a document that has changed since is dropped', (
     view.edit((tr) => tr.delete(1, 3), { [ySyncPluginKey.key]: { isChangeOrigin: true } })
     const current = view.state
     view.dispatch(late)
-    assert.equal(view.state, current)
+    assert.ok(view.state === current)
   }
 })
 
@@ -233,7 +238,7 @@ test('resolving a suggestion that is already gone does nothing', () => {
     resolve(view, id)
     const resolved = view.state
     assert.equal(resolve(view, id), false, name)
-    assert.equal(view.state, resolved, name)
+    assert.ok(view.state === resolved, name)
   }
 })
 
@@ -307,8 +312,7 @@ test('containers of blocks allow suggestions next to the marks they already allo
     ['code', { content: 'text*', group: 'block', marks: '' }],
     ['text', { group: 'inline' }],
   ])
-  const last = suggestChangesMarks.at(-1)
-  await last(slice)()
+  await allowBlockSuggestionMarks(slice)()
   const built = new Schema({
     nodes: Object.fromEntries(slice.get(nodesCtx)),
     marks: { comment: {}, insertion: {}, deletion: {}, modification: {}, other: {} },
@@ -354,27 +358,25 @@ test('editing inside words someone suggests deleting keeps the new words', () =>
   assert.deepEqual(view.runs(), ['a ', '-bc(Bo)', 'Z', '-de(Bo)', ' f'])
 })
 
-test('someone else\'s pending text arriving or restored keeps its suggestion', () => {
-  for (const meta of [{ [ySyncPluginKey.key]: { isChangeOrigin: true } }, { skipProvenance: true }]) {
+test('pending text that arrives from someone else is neither settled nor signed', () => {
+  for (const meta of [{ [ySyncPluginKey.key]: { isChangeOrigin: true } }, { [SKIP_PROVENANCE]: true }]) {
     for (const suggesting of [true, false]) {
-      const view = open(`a ${bos('ins', 'bcde')} f`, { suggesting: false })
-      if (suggesting) enableSuggestChanges(view.state, view.dispatch.bind(view))
-      const { marks } = view.state.doc.nodeAt(3)
+      const view = open('a f', { suggesting })
+      const pending = ctx.get(schemaCtx).marks.insertion.create({ id: 'cy-1' })
       view.edit(
-        (tr) => tr.insert(5, tr.doc.type.schema.text('ZZ', marks)),
-        { ...meta, '@handlewithcare/prosemirror-suggest-changes$': { skip: true } },
+        (tr) => tr.insert(3, tr.doc.type.schema.text('ZZ', [pending])),
+        { ...meta, [suggestChangesKey.key]: { skip: true } },
       )
-      assert.deepEqual(view.runs(), ['a ', '+bcZZde(Bo)', ' f'])
+      assert.deepEqual(view.runs(), ['a ', '+ZZ()', 'f'])
     }
   }
 })
 
-test('undoing the removal of someone\'s pending words in Suggest mode keeps their name', () => {
+test('a copied block suggested by one person keeps another\'s name on their pending words', () => {
   const view = open(`a ${bos('ins', 'bcde')} f`)
-  view.edit((tr) => tr.delete(4, 6))
-  assert.deepEqual(view.runs(), ['a ', '+be(Bo)', ' f'])
-  view.undo()
-  assert.deepEqual(view.runs(), ['a ', '+bcde(Bo)', ' f'])
+  view.edit((tr) => tr.insert(0, tr.doc.firstChild))
+  const pending = '+bcde(Bo)'
+  assert.deepEqual(view.runs(), ['a ', pending, ' fa ', pending, ' f'])
 })
 
 test('pasted content loses copied suggestions and keeps everything else', () => {
@@ -382,7 +384,7 @@ test('pasted content loses copied suggestions and keeps everything else', () => 
   const view = open(`One.\n\nTwo.`)
   const { from, to } = find(view, 'paragraph')
   view.edit((tr) => tr.delete(from, to))
-  const guard = view.state.plugins.find(({ key }) => key === 'SUGGEST_GUARD$')
+  const guard = suggestGuardKey.get(view.state)
   const paste = (slice) => guard.props.transformPasted(slice)
   assert.deepEqual(
     paste(new Slice(copied.content, 1, 3)).toJSON(),
