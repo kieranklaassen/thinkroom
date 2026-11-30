@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { editorViewCtx } from '@milkdown/kit/core'
-import { EditorState } from '@milkdown/kit/prose/state'
 import { buildEditor, installDom, setSketchRenderer, textRuns } from './editor_content_fixture.mjs'
 
 const { downloadDocumentMarkdown, exportedDocumentMarkdown } = await import('../../app/frontend/editor/document_export.ts')
 const { sourceParser } = await import('../../app/frontend/editor/document_format.ts')
-const { ctx, editor, schema, parse, serialize } = await buildEditor()
+const { ctx, editor, schema, parse, serialize, createState } = await buildEditor()
 const document = installDom()
 
 function open(markdown) {
@@ -73,7 +72,7 @@ test('a sketch whose data cannot be read does not stop the rest from being expor
   const doc = open(`First.\n\n${sketch('broken', 'Lost')}\nMiddle.\n\n${sketch('two', 'Kept')}\nLast.\n`)
   let pos
   doc.descendants((node, at) => { if (node.attrs.id === 'broken') pos = at })
-  const { tr } = EditorState.create({ doc })
+  const { tr } = createState(doc, [])
   ctx.set(editorViewCtx, { state: { doc: tr.setNodeAttribute(pos, 'scene', '{').doc } })
   const exported = await exportedDocumentMarkdown(editor)
   for (const part of ['First.', 'Middle.', '<title>drawn two </title>', 'Last.']) assert.ok(exported.includes(part), part)
