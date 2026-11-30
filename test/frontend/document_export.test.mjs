@@ -5,7 +5,7 @@ import { buildEditor, installDom, setSketchRenderer, textRuns } from './editor_c
 
 const { downloadDocumentMarkdown, exportedDocumentMarkdown } = await import('../../app/frontend/editor/document_export.ts')
 const { sourceParser } = await import('../../app/frontend/editor/document_format.ts')
-const { ctx, editor, schema, parse, serialize } = await buildEditor()
+const { ctx, editor, schema, parse, serialize, createState } = await buildEditor()
 const document = installDom()
 
 function open(markdown) {
@@ -68,6 +68,17 @@ test('each sketch is exported as its drawing, in place and on one line', async (
   assert.doesNotMatch(exported, /private-|excalidraw|THINKROOM-SKETCH/)
 })
 
+test('a sketch whose data cannot be read does not stop the rest from being exported', async () => {
+  const doc = open(`First.\n\n${sketch('broken', 'Lost')}\nMiddle.\n\n${sketch('two', 'Kept')}\nLast.\n`)
+  let pos
+  doc.descendants((node, at) => { if (node.attrs.id === 'broken') pos = at })
+  const { tr } = createState(doc, [])
+  ctx.set(editorViewCtx, { state: { doc: tr.setNodeAttribute(pos, 'scene', '{').doc } })
+  const exported = await exportedDocumentMarkdown(editor)
+  for (const part of ['First.', 'Middle.', '<title>drawn two </title>', 'Last.']) assert.ok(exported.includes(part), part)
+  assert.doesNotMatch(exported, /THINKROOM-SKETCH/)
+})
+
 test('a sketch that cannot be drawn fails the export instead of leaving a gap', async () => {
   open(sketch('one', 'Login'))
   setSketchRenderer(async () => { throw new Error('no canvas') })
@@ -76,8 +87,12 @@ test('a sketch that cannot be drawn fails the export instead of leaving a gap', 
 
 test('a download is a Markdown file named after the document', async (t) => {
   const saved = []
-  t.mock.method(URL, 'createObjectURL', (blob) => { saved.push({ blob }); return 'blob:export' })
-  t.mock.method(document, 'createElement', () => ({ click() { Object.assign(saved.at(-1), { href: this.href, name: this.download }) } }))
+  t.mock.method(URL, 'createObjectURL', (blob) => `blob:export-${saved.push({ blob })}`)
+  const released = []
+  t.mock.method(URL, 'revokeObjectURL', (url) => released.push(url))
+  t.mock.method(document, 'createElement', () => ({
+    click() { Object.assign(saved.at(-1), { href: this.href, name: this.download, live: !released.includes(this.href) }) },
+  }))
   for (const [title, name] of [
     ['Trip plan', 'trip-plan.md'],
     ['  Q3: budget / costs (v2)! ', 'q3-budget-costs-v2.md'],
@@ -87,7 +102,10 @@ test('a download is a Markdown file named after the document', async (t) => {
     const doc = open('# Title\n\nCafé.\n')
     await downloadDocumentMarkdown(editor, title)
     const { blob, ...link } = saved.at(-1)
-    assert.deepEqual(link, { href: 'blob:export', name })
+    const href = `blob:export-${saved.length}`
+    assert.deepEqual(link, { href, name, live: true })
+    await new Promise(setImmediate)
+    assert.deepEqual(released, saved.map((file) => file.href), 'each file is released once it has been handed over')
     assert.equal(blob.type, 'text/markdown;charset=utf-8')
     assert.equal(await blob.text(), serialize(doc))
   }
