@@ -117,13 +117,16 @@ test('a copied sketch is a drawing with its description, never its source', () =
   }
 })
 
-test('handlers configured before still run', () => {
+test('handlers and options configured before still apply', () => {
   const doc = parse('One **two** three.')
+  const attributes = { class: 'editor' }
   const props = clipboardProps({
+    attributes,
     transformCopied: (slice) => new Slice(slice.content.cut(0, 5), slice.openStart, slice.openEnd),
     clipboardTextSerializer: (slice) => `earlier: ${slice.content.textBetween(0, slice.content.size)}`,
   })
   assert.equal(copy(doc, undefined, props).text, 'earlier: One ')
+  assert.equal(props.attributes, attributes)
   // Sketches come first: an earlier handler would copy their source.
   assert.match(copy(parse(WITH_SKETCH), undefined, clipboardProps({ clipboardTextSerializer: () => 'source' })).text, /<svg/)
 })
@@ -144,7 +147,7 @@ function reading(markdown, { editable = false } = {}) {
   }
   ctx.set(editorViewCtx, view)
   const unbind = bindReadModeCopy(editor)
-  const copyFrom = (start, end, { intersects = true, collapsed = false } = {}) => {
+  const copyFrom = (start, end, { intersects = true, collapsed = false, clipboard = true } = {}) => {
     const range = {
       startContainer: start?.[0], startOffset: start?.[1], endContainer: end?.[0], endOffset: end?.[1],
       intersectsNode: (node) => node === dom && intersects,
@@ -152,7 +155,7 @@ function reading(markdown, { editable = false } = {}) {
     window.getSelection = () => ({ rangeCount: start ? 1 : 0, isCollapsed: collapsed, getRangeAt: () => range })
     const event = new Event('copy', { cancelable: true })
     const copied = {}
-    event.clipboardData = { setData: (type, text) => { copied[type] = text } }
+    event.clipboardData = clipboard ? { setData: (type, text) => { copied[type] = text } } : null
     document.dispatchEvent(event)
     return { copied, native: !event.defaultPrevented }
   }
@@ -197,6 +200,7 @@ test('other copies are left to the browser', () => {
   const NATIVE = { copied: {}, native: true }
   assert.deepEqual(page.copyFrom(...all, { intersects: false }), NATIVE)
   assert.deepEqual(page.copyFrom(...all, { collapsed: true }), NATIVE)
+  assert.deepEqual(page.copyFrom(...all, { clipboard: false }), NATIVE)
   assert.deepEqual(page.copyFrom(), NATIVE)
   assert.deepEqual(page.copyFrom([page.dom, 3], [page.dom, 3]), NATIVE)
   assert.equal(page.copyFrom(...all).native, false)

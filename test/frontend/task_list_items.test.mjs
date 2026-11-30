@@ -30,7 +30,8 @@ function open({ enabled = true, suggesting = false } = {}) {
   const items = new Map()
   view.state.doc.descendants((node, pos) => {
     if (node.type.name !== 'list_item') return
-    const item = { pos, ...nodeView('list_item')(node, view, () => pos) }
+    const item = { pos }
+    Object.assign(item, nodeView('list_item')(node, view, () => item.pos))
     item.checkbox = item.dom.querySelector('input')
     item.node = () => view.state.doc.nodeAt(pos)
     item.click = () => {
@@ -52,6 +53,16 @@ test('tasks show their state and plain items have no checkbox', () => {
   assert.equal(page.item('plain').checkbox, null)
 })
 
+test('a task\'s box is a checkbox outside the text that can be edited', () => {
+  const { dom, checkbox, contentDOM } = open().item('one')
+  assert.equal(checkbox.type, 'checkbox')
+  const editable = (node) => {
+    for (let at = node; at !== dom; at = at.parentNode) if (at.contentEditable === 'false') return false
+    return true
+  }
+  assert.deepEqual([editable(checkbox), editable(contentDOM)], [false, true])
+})
+
 test('checking a task writes it to the Markdown, changes no other item and saves', () => {
   const page = open()
   page.item('one').click()
@@ -70,6 +81,24 @@ test('a click where tasks may not be changed is undone and saves nothing', () =>
   assert.equal(page.item('one').checkbox.disabled, true)
   page.item('one').click()
   assert.equal(page.item('one').checkbox.checked, false)
+  assert.deepEqual(lines(page.view.state.doc), lines(parse(SOURCE)))
+  assert.equal(page.persisted, 0)
+})
+
+test('a click on a task that is no longer in the document is undone and saves nothing', () => {
+  const page = open()
+  const item = page.item('one')
+  item.pos = undefined
+  item.click()
+  assert.equal(item.checkbox.checked, false)
+  assert.deepEqual(lines(page.view.state.doc), lines(parse(SOURCE)))
+  assert.equal(page.persisted, 0)
+})
+
+test('a box the editor has thrown away changes nothing', () => {
+  const page = open()
+  page.item('one').destroy()
+  page.item('one').click()
   assert.deepEqual(lines(page.view.state.doc), lines(parse(SOURCE)))
   assert.equal(page.persisted, 0)
 })

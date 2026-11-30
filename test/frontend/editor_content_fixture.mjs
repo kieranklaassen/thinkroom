@@ -175,10 +175,10 @@ class FakeElement extends FakeNode {
       : []))
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null }
-  cloneNode() {
+  cloneNode(deep = false) {
     const copy = new FakeElement(this.localName)
     this.attributeMap.forEach((value, name) => copy.setAttribute(name, value))
-    copy.append(...this.childNodes.map((child) => (child.nodeType === 3 ? fakeText(child.nodeValue) : child.cloneNode())))
+    if (deep) copy.append(...this.childNodes.map((child) => (child.nodeType === 3 ? fakeText(child.nodeValue) : child.cloneNode(true))))
     return copy
   }
   get outerHTML() {
