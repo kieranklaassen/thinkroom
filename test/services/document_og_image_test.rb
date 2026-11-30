@@ -116,4 +116,49 @@ class DocumentOgImageServiceTest < ActiveSupport::TestCase
 
     assert_equal 0, JSON.parse(stdout)["max_delta"]
   end
+
+  test "a title on three lines leaves room for one line of excerpt, a shorter one for two" do
+    body = "The excerpt goes on for quite a while so that it needs more than one line of the card to be read in full by anyone."
+    long = card(title: "A considerably longer title that needs the whole of three lines", body:)
+    short = card(title: "Short", body:)
+
+    assert_equal [ 3, 1 ], [ lines(long, :TITLE_SIZE).size, lines(long, :DESCRIPTION_SIZE).size ]
+    assert_equal [ 1, 2 ], [ lines(short, :TITLE_SIZE).size, lines(short, :DESCRIPTION_SIZE).size ]
+    assert lines(long, :DESCRIPTION_SIZE).last.text.end_with?("…")
+    line = DocumentOgImage::TITLE_LINE_HEIGHT.to_s
+    assert_equal [ "0", line, line ], lines(long, :TITLE_SIZE).map { |tspan| tspan["dy"] }
+  end
+
+  test "a document with only a title shows it once, and either way the text block is centered" do
+    alone = card(title: "Plan")
+    described = card(title: "Plan", body: "A useful summary")
+
+    assert_empty alone.css(%(text[font-size="#{DocumentOgImage::DESCRIPTION_SIZE}"]))
+    assert_equal %w[Plan], lines(alone, :TITLE_SIZE).map(&:text)
+    assert_equal [ "A useful summary" ], lines(described, :DESCRIPTION_SIZE).map(&:text)
+
+    title = DocumentOgImage::TITLE_LINE_HEIGHT
+    excerpt = DocumentOgImage::DESCRIPTION_GAP + DocumentOgImage::DESCRIPTION_LINE_HEIGHT
+    assert_in_delta DocumentOgImage::REGION_CENTER, title_top(alone) + (title / 2.0), 0.1
+    assert_in_delta DocumentOgImage::REGION_CENTER, title_top(described) + ((title + excerpt) / 2.0), 0.1
+  end
+
+  test "wide scripts and emoji break into more lines than Latin text of the same length" do
+    { "a" => 1, "日" => 2, "か" => 2, "カ" => 2, "한" => 2, "🎉" => 2 }.each do |character, expected|
+      assert_equal expected, lines(card(title: character * 14), :TITLE_SIZE).size, character
+    end
+  end
+
+  private
+
+  def card(title:, body: nil)
+    document = Document.new(title:, content_format: "markdown", seed_content: [ "# #{title}", body ].compact.join("\n\n"))
+    Nokogiri::XML(DocumentOgImage.send(:svg, document)).remove_namespaces!
+  end
+
+  def title_top(card)
+    Float(card.at_css(%(text[font-size="#{DocumentOgImage::TITLE_SIZE}"]))["y"]) - DocumentOgImage::TITLE_FIRST_BASELINE_OFFSET
+  end
+
+  def lines(card, size) = card.css(%(text[font-size="#{DocumentOgImage.const_get(size)}"] tspan))
 end

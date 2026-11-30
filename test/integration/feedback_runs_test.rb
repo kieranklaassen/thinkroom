@@ -160,7 +160,97 @@ class FeedbackRunsTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  test "upload rejects a missing, malformed or overlong recording id before storing anything" do
+    sign_in
+
+    [ nil, "", "  ", [ "session-123" ], { "id" => "session-123" } ].each do |session_id|
+      post feedback_runs_path, params: archive_params.merge(session_id:)
+      assert_response :unprocessable_entity, session_id.inspect
+      assert_equal "The Riffrec session ID is missing.", response.parsed_body["error"], session_id.inspect
+    end
+
+    post feedback_runs_path, params: archive_params.merge(session_id: "s" * 256)
+    assert_response :unprocessable_entity
+    assert_equal "The Riffrec session ID is too long.", response.parsed_body["error"]
+    assert_equal 0, FeedbackRun.count
+    assert_empty @cursor_client.create_calls
+
+    post feedback_runs_path, params: archive_params.merge(session_id: "s" * 255)
+    assert_response :created
+  end
+
+  test "upload rejects an archive field that is not a file" do
+    sign_in
+
+    [ nil, "riffrec.zip", { "tempfile" => "riffrec.zip" } ].each do |archive|
+      post feedback_runs_path, params: archive_params.merge(archive:)
+      assert_response :unprocessable_entity, archive.inspect
+      assert_equal "Choose a Riffrec ZIP archive.", response.parsed_body["error"], archive.inspect
+    end
+    assert_equal 0, FeedbackRun.count
+  end
+
+  test "upload accepts an archive at the size limit and rejects one past it" do
+    sign_in
+    size = archive_params[:archive].size
+
+    stub_const(FeedbackRunsController, :MAX_ARCHIVE_BYTES, size - 1) do
+      post feedback_runs_path, params: archive_params
+      assert_response :unprocessable_entity
+      assert_includes response.parsed_body["error"], "too large"
+      assert_equal 0, FeedbackRun.count
+    end
+
+    stub_const(FeedbackRunsController, :MAX_ARCHIVE_BYTES, size) do
+      post feedback_runs_path, params: archive_params
+      assert_response :created
+    end
+  end
+
+  test "a filename that is not text falls back to the uploaded file's own name" do
+    user = sign_in
+
+    post feedback_runs_path, params: archive_params.merge(filename: { "name" => "other.zip" })
+
+    assert_response :created
+    assert_equal "riffrec-test.zip", user.feedback_runs.sole.archive.filename.to_s
+  end
+
+  test "an upload that loses the insert to an identical one answers with the winner and launches nothing" do
+    user = sign_in
+    winner = nil
+    insert_winner_after_first_lookup = lambda do |*, payload|
+      next unless payload[:name] == "FeedbackRun Load" && winner.nil?
+
+      winner = :inserting
+      winner = user.feedback_runs.create!(client_session_id: "session-123", status: "running", cursor_agent_id: "bc-winner")
+    end
+
+    ActiveSupport::Notifications.subscribed(insert_winner_after_first_lookup, "sql.active_record") do
+      without_uniqueness_check(FeedbackRun, :client_session_id) { post feedback_runs_path, params: archive_params }
+    end
+
+    assert_response :ok
+    assert_equal winner.id, response.parsed_body["id"]
+    assert_equal "running", response.parsed_body["status"]
+    assert_equal [ winner ], user.feedback_runs.to_a
+    assert_not winner.reload.archive.attached?
+    assert_empty @cursor_client.create_calls
+  end
+
   private
+
+  # Both inserts of a race validate before either row is visible, so the unique
+  # index is what catches the second one.
+  def without_uniqueness_check(model, attribute)
+    validator = model.validators_on(attribute).grep(ActiveRecord::Validations::UniquenessValidator).sole
+    validator.define_singleton_method(:validate_each) { |*| }
+    begin
+      yield
+    ensure
+      validator.singleton_class.remove_method(:validate_each)
+    end
+  end
 
   def sign_in(email: "maintainer@example.com")
     user = User.create!(name: "Feedback owner", email:, password: "thoughtful-passphrase")

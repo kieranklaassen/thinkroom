@@ -113,14 +113,48 @@ class FeedbackRunLauncherTest < ActiveSupport::TestCase
     assert_equal "running", run.status
   end
 
+  test "a success response whose parts are not mappings retains the attempt key" do
+    [ { "agent" => "bc-agent", "run" => { "id" => "run-agent" } },
+      { "agent" => { "id" => "bc-agent" }, "run" => "run-agent" } ].each do |response|
+      run = feedback_run
+      launch(run, client_returning { response })
+
+      assert_equal "failed", run.status
+      assert_equal "Cursor returned an incomplete launch response.", run.error_message
+      assert run.idempotency_key.present?
+      assert_nil run.cursor_agent_id
+    end
+  end
+
+  test "a launch another request already completed is neither replaced nor marked failed" do
+    late_success = -> { { "agent" => { "id" => "bc-late" }, "run" => { "id" => "run-late", "status" => "QUEUED" } } }
+    late_failure = -> { raise Cursor::Client::Error.new("conflict", retryable: false) }
+
+    [ late_success, late_failure ].each do |outcome|
+      run = feedback_run
+      launch(run, client_returning do
+        FeedbackRun.find(run.id).update!(status: "running", cursor_agent_id: "bc-first", cursor_run_id: "run-first", cursor_status: "RUNNING")
+        outcome.call
+      end)
+
+      assert_equal %w[running bc-first run-first RUNNING], [ run.status, run.cursor_agent_id, run.cursor_run_id, run.cursor_status ]
+      assert_nil run.error_message
+      assert run.idempotency_key.present?
+    end
+  end
+
   private
+
+  def client_returning(&block)
+    Object.new.tap { |client| client.define_singleton_method(:create_agent) { |_payload, idempotency_key:| block.call } }
+  end
 
   def launch(run, client)
     FeedbackRunLauncher.new(run, bundle_url: "https://example.com/private-bundle", client:).call
   end
 
   def feedback_run
-    user = User.create!(name: "Owner", email: "launcher@example.com",
+    user = User.create!(name: "Owner", email: "launcher-#{SecureRandom.hex(4)}@example.com",
                         password: "thoughtful-passphrase")
     user.feedback_runs.create!(client_session_id: SecureRandom.uuid)
   end

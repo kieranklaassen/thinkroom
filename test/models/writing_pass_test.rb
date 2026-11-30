@@ -196,4 +196,79 @@ class WritingPassTest < ActiveSupport::TestCase
     assert_broadcasts(DocumentMetaChannel.broadcasting_for(@document), 1) { finding.dismiss! }
     assert finding.reload.dismissed_at.present?
   end
+
+  test "prepare_paragraphs refuses more characters than the cap even in few words, and allows the cap" do
+    at_cap = [ { text: "a" * (WritingPass::MAX_CHARS - 1) }, { text: "b" } ]
+    paragraphs, words = WritingPass.prepare_paragraphs(at_cap)
+    assert_equal [ 2, 2 ], [ paragraphs.size, words ]
+
+    error = assert_raises(WritingPass::TooLarge) { WritingPass.prepare_paragraphs(at_cap + [ { text: "c" } ]) }
+    assert_match(/limit 60,000 characters/, error.message)
+  end
+
+  test "prepare_paragraphs drops entries that are not paragraphs and keeps the others' places" do
+    paragraphs, words = WritingPass.prepare_paragraphs([ "loose text", 7, nil, { "text" => "kept" } ])
+
+    assert_equal [ { "index" => 3, "kind" => "paragraph", "text" => "kept" } ], paragraphs
+    assert_equal 1, words
+  end
+
+  test "the cooldown message counts whole seconds up and ends with the cooldown" do
+    ended = Time.current.change(usec: 0)
+    pass = finish(start, at: ended)
+    over = ended + CompoundWriting::Limits.cooldown_seconds
+    message = ->(now) { assert_raises(WritingPass::Throttled) { pass.refuse_replacement!(%w[other], "digest", now:) }.message }
+
+    assert_equal "Wait 2 more seconds before running the reviewers again.", message.(over - 1.5)
+    assert_equal "Wait 1 more second before running the reviewers again.", message.(over - 1)
+    assert_equal "Wait 1 more second before running the reviewers again.", message.(over - 0.5)
+    assert_nothing_raised { pass.refuse_replacement!(%w[other], "digest", now: over) }
+  end
+
+  test "record_run! refuses a status it does not know and keeps the run as it was" do
+    pass = start
+    before = pass.reviewer_runs
+
+    assert_no_broadcasts(DocumentMetaChannel.broadcasting_for(@document)) do
+      assert_raises(ArgumentError) { pass.record_run!("compound-writing/cw-mom", status: "paused") }
+    end
+    assert_equal [ before, "queued" ], [ pass.reload.reviewer_runs, pass.status ]
+  end
+
+  test "a pass whose every reviewer is queued again is queued and no longer finished" do
+    pass = finish(start)
+    assert_equal "finished", pass.reload.status
+
+    pass.record_run!("compound-writing/cw-mom", status: "queued")
+
+    assert_equal "queued", pass.reload.status
+    assert_nil pass.finished_at
+  end
+
+  test "as_props reports when the pass finished, and nothing before it has" do
+    pass = start
+    assert_nil pass.as_props[:finished_at]
+
+    finish(pass, at: Time.utc(2026, 3, 4, 5, 6, 7))
+    assert_equal "2026-03-04T05:06:07Z", pass.reload.as_props[:finished_at]
+  end
+
+  test "dismissing a finding again keeps the first dismissal and broadcasts nothing" do
+    pass = start(keys: %w[cw-ai-check])
+    finding = pass.findings.create!(document: @document, reviewer_key: "compound-writing/cw-ai-check", question_id: "vocabulary", scope: "phrase",
+                                    probability: 0.9, dismissed_at: Time.utc(2026, 1, 1))
+
+    assert_no_broadcasts(DocumentMetaChannel.broadcasting_for(@document)) { finding.dismiss! }
+    assert_equal Time.utc(2026, 1, 1), finding.reload.dismissed_at
+  end
+
+  test "a finding whose reviewer or question is not in the pass's snapshot has no note" do
+    pass = start(keys: %w[cw-ai-check])
+    [ %w[compound-writing/cw-gone vocabulary], %w[compound-writing/cw-ai-check gone] ].each do |reviewer_key, question_id|
+      finding = pass.findings.create!(document: @document, reviewer_key:, question_id:, scope: "phrase", quote: "leverage", probability: 0.906)
+
+      assert_nil finding.question
+      assert_equal [ nil, "leverage", 0.91 ], finding.as_props.values_at(:note, :quote, :probability)
+    end
+  end
 end

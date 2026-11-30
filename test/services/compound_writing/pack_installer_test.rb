@@ -145,4 +145,59 @@ class CompoundWriting::PackInstallerTest < ActiveSupport::TestCase
     end
     assert_nil WritingPack.find_by(source_locator: "acme/lenses")
   end
+
+  test "gitlab and archive plugin sources are not installable, and one beside a relative plugin is not offered" do
+    others = [
+      { "name" => "acme-gitlab", "source" => { "source" => "url", "url" => "https://gitlab.com/acme/lenses" } },
+      { "name" => "acme-archive", "source" => { "source" => "archive", "url" => "https://example.test/lenses.tar.gz" } }
+    ]
+    others.each { |plugin| assert RubyLLM::Skills::Marketplace::Manifest.entry(plugin, 0).supported?, "the gem itself would fetch #{plugin["name"]}" }
+
+    error = assert_raises(CompoundWriting::PackInstaller::Error) do
+      CompoundWriting::PackInstaller.install!("acme/lenses", fetcher: FetcherDouble.new(sha: "a" * 40, marketplace: MARKETPLACE.merge("plugins" => others), files:))
+    end
+    assert_match(/no installable plugins/, error.message)
+
+    mixed = FetcherDouble.new(sha: "a" * 40, marketplace: MARKETPLACE.merge("plugins" => others + MARKETPLACE["plugins"]), files:)
+    assert_raises(CompoundWriting::PackInstaller::Error) { CompoundWriting::PackInstaller.install!("acme/lenses", plugin: "acme-gitlab", fetcher: mixed) }
+    assert_equal "acme-lenses", CompoundWriting::PackInstaller.install!("acme/lenses", fetcher: mixed).plugin_name
+  end
+
+  test "an install that loses the insert to an identical one returns the winner's row" do
+    winner = nil
+    fetcher = FetcherDouble.new(sha: "a" * 40, marketplace: MARKETPLACE, files:)
+    rival = FetcherDouble.new(sha: "a" * 40, marketplace: MARKETPLACE, files: files.except("skills/bluff/SKILL.md"))
+    fetcher.define_singleton_method(:source_tree) do |source, head:|
+      winner = CompoundWriting::PackInstaller.install!("acme/lenses", fetcher: rival)
+      super(source, head:)
+    end
+
+    pack = without_uniqueness_check(WritingPack, :source_sha) { CompoundWriting::PackInstaller.install!("acme/lenses", fetcher:) }
+
+    assert_equal winner, pack
+    assert_equal %w[acme-lenses/wander], pack.lens_keys
+    assert_equal 1, WritingPack.where(source_locator: "acme/lenses").count
+  end
+
+  test "a version the model refuses is an installer error with the model's reason" do
+    fetcher = FetcherDouble.new(sha: "", marketplace: MARKETPLACE, files:)
+
+    error = assert_raises(CompoundWriting::PackInstaller::Error) { CompoundWriting::PackInstaller.install!("acme/lenses", fetcher:) }
+
+    assert_equal "Source sha can't be blank", error.message
+  end
+
+  private
+
+  # Both inserts of a race validate before either row is visible, so the unique
+  # index is what catches the second one.
+  def without_uniqueness_check(model, attribute)
+    validator = model.validators_on(attribute).grep(ActiveRecord::Validations::UniquenessValidator).sole
+    validator.define_singleton_method(:validate_each) { |*| }
+    begin
+      yield
+    ensure
+      validator.singleton_class.remove_method(:validate_each)
+    end
+  end
 end
