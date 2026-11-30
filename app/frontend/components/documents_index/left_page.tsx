@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { Link, useForm } from '@inertiajs/react'
 import { nativeHaptic } from '@ruby-native/react'
-import { PinStar } from '../../components/pin_star'
+import { PinStar } from '../pin_star'
 import { userIdentity } from '../../editor/identity'
 import { useClaim } from '../../lib/use_claim'
 import { useNotReady } from '../../lib/use_not_ready'
 import type { ViewerPayload } from '../../types/viewer'
-import { LIST_PROPS, type PinnedDoc, type RecentDoc } from './document_lists'
-import { useAgentPrompt } from './use_agent_prompt'
-import type { PinnedList } from './use_pinned_list'
+import { LIST_PROPS, type PinnedDoc, type RecentDoc } from '../../pages/documents/document_lists'
+import { useAgentPrompt } from '../../pages/documents/use_agent_prompt'
+import type { PinnedList } from '../../pages/documents/use_pinned_list'
 
 export type DayPart = 'morning' | 'afternoon' | 'evening'
 
@@ -47,7 +47,6 @@ interface Props {
   continueReading: RecentDoc | null
 }
 
-/** The left page: what to do next, and the pages kept or last read. */
 export function LeftPage({ todayLabel, dayPart, viewer, csrfToken, pinned, pins, recent, continueReading }: Props) {
   const { pinnedSlugs, pendingPins, pinError, pinnedHeadingRef, pinnedStarRefs, setPin, unpinFromPinned } = pins
   const [identityName] = useState(() => userIdentity(viewer.name).name)

@@ -1,10 +1,10 @@
 import { Link } from '@inertiajs/react'
-import { ContentsRow } from '../../components/contents_row'
+import { ContentsRow } from '../contents_row'
 import { useNotReady } from '../../lib/use_not_ready'
-import type { DocLink } from './document_lists'
-import type { ContentsFilters } from './use_contents_filters'
-import { useDocumentActions } from './use_document_actions'
-import type { PinnedList } from './use_pinned_list'
+import type { DocLink } from '../../pages/documents/document_lists'
+import type { ContentsFilters } from '../../pages/documents/use_contents_filters'
+import { useDocumentActions } from '../../pages/documents/use_document_actions'
+import type { PinnedList } from '../../pages/documents/use_pinned_list'
 
 const CONTENTS_WINDOW = 50
 
@@ -20,7 +20,6 @@ interface Props {
   nativeApp: boolean
 }
 
-/** The right page: the reader's own pages, and the archived ones below them. */
 export function ContentsPage({ yours, yoursCount, archivedCount, archived, filters, pins, nativeApp }: Props) {
   const {
     contentsHeadingRef,

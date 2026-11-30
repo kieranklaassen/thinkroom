@@ -25,10 +25,10 @@ const load = loadApp({
     export const NativeButton = ({ children }) => children
     export const NativeMenuItem = (props) => ({ type: 'native-item', props })
     export const NativeFab = (props) => ({ type: 'native-fab', props })`,
-  '../../components/feedback_button': `export const FeedbackButton = ({ automationEnabled }) => ({
+  '../feedback_button': `export const FeedbackButton = ({ automationEnabled }) => ({
     type: 'span', props: { className: 'feedback-button', children: { type: 'button', props: { children: automationEnabled ? 'Feedback, uploaded' : 'Feedback' } } },
   })`,
-  '../../components/account_control': 'export const AccountControl = () => null',
+  '../account_control': 'export const AccountControl = () => null',
   './swipe_row': "export const SwipeRow = (props) => ({ type: 'swipe', props })",
   '../../editor/identity': "export const userIdentity = (name) => ({ name: name ?? 'Guest' })",
   '../../lib/cookies': 'export const setCookie = (...cookie) => r.cookies.push(cookie)',
