@@ -661,3 +661,33 @@ test('the panel shows six rows until it is expanded', () => {
   page.press(page.find('.activity-expander'))
   assert.deepEqual(page.calls, [['onExpandedChange', true], ['onExpandedChange', false]])
 })
+
+test('a row tells how long ago it last happened, and what kind of actor did it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
+  const page = activityPanel([activity(3, 120), activity(2, 30), activity(1, 7200, { actor_kind: 'human', actor_name: 'Bo' })])
+  assert.deepEqual(page.all('.activity-time').map(({ text }) => text), ['2m ago', '2h ago'])
+  assert.deepEqual(page.all('.activity-row').map(({ classes }) => classes[1]), ['activity-row--agent', 'activity-row--human'])
+})
+
+test('each action is worded for one and, where it can be, for several', () => {
+  const worded = (action, count) => activityPanel(Array.from({ length: count }, (_, index) => activity(count - index, 1, { action, detail: null })))
+    .rows()[0].replace('Scout · agent ', '')
+  for (const [action, one, two] of [
+    ['suggested', 'proposed an edit', 'proposed 2 edits'],
+    ['commented', 'commented', 'left 2 comments'],
+    ['accepted_suggestion', 'accepted a suggestion', 'accepted 2 suggestions'],
+    ['rejected_suggestion', 'rejected a suggestion', 'rejected 2 suggestions'],
+    ['auto_rejected_suggestion', 'auto-rejected a suggestion', 'auto-rejected 2 suggestions'],
+    ['resolved_comment', 'resolved a comment', 'resolved 2 comments'],
+    ['created_document', 'created the document', 'created the document ×2'],
+    ['ran_writing_reviewers', 'ran the writing reviewers', 'ran the writing reviewers ×2'],
+  ]) assert.deepEqual([worded(action, 1), worded(action, 2)], [one, two])
+  assert.equal(worded('renamed', 2), 'renamed ×2')
+})
+
+test('the button for the rest of the rows says whether they are shown', () => {
+  const page = activityPanel(Array.from({ length: 7 }, (_, index) => activity(7 - index, 61)))
+  assert.equal(page.find('.activity-expander').props['aria-expanded'], false)
+  page.update({ expanded: true })
+  assert.equal(page.find('.activity-expander').props['aria-expanded'], true)
+})
