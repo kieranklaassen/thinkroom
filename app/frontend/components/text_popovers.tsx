@@ -1,8 +1,8 @@
 import type { ComponentProps } from 'react'
-import type { EditorMode } from '../../components/mode_control'
-import { ReviewPopover } from '../../components/review_popover'
-import { SelectionToolbar } from '../../components/selection_toolbar'
-import type { FloatingChrome, TextTarget } from './use_floating_chrome'
+import type { EditorMode } from './mode_control'
+import { ReviewPopover } from './review_popover'
+import { SelectionToolbar } from './selection_toolbar'
+import type { FloatingChrome, TextTarget } from '../pages/documents/use_floating_chrome'
 
 interface Props {
   mode: EditorMode

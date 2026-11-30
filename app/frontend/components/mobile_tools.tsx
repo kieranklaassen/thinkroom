@@ -1,8 +1,8 @@
 import type { ComponentProps } from 'react'
-import { ActivityPanel } from '../../components/activity_panel'
-import { CommentsPanel } from '../../components/comments_panel'
-import { CompoundPanel, type CompoundPanelProps } from '../../components/compound_panel'
-import { MobileDock, MobileSheet, SuggestionSheetList, type SheetKind } from '../../components/mobile_dock'
+import { ActivityPanel } from './activity_panel'
+import { CommentsPanel } from './comments_panel'
+import { CompoundPanel, type CompoundPanelProps } from './compound_panel'
+import { MobileDock, MobileSheet, SuggestionSheetList, type SheetKind } from './mobile_dock'
 
 interface Props {
   isMobile: boolean

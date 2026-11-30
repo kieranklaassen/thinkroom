@@ -8,9 +8,9 @@ const load = loadApp({
   '@inertiajs/react': 'export const router = {}',
   '@ruby-native/react': 'export const nativeHaptic = () => ({})',
 })
-const { DocumentRail } = await load('pages/documents/document_rail.tsx')
-const { MobileTools } = await load('pages/documents/mobile_tools.tsx')
-const { TextPopovers } = await load('pages/documents/text_popovers.tsx')
+const { DocumentRail } = await load('components/document_rail.tsx')
+const { MobileTools } = await load('components/mobile_tools.tsx')
+const { TextPopovers } = await load('components/text_popovers.tsx')
 
 let mounted
 let calls

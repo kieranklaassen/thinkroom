@@ -1,8 +1,8 @@
 import type { ComponentProps } from 'react'
-import { ActivityPanel } from '../../components/activity_panel'
-import { CommentsPanel } from '../../components/comments_panel'
-import { CompoundPanel, type CompoundPanelProps } from '../../components/compound_panel'
-import { HighlightLegendPanel } from '../../components/highlight_legend_panel'
+import { ActivityPanel } from './activity_panel'
+import { CommentsPanel } from './comments_panel'
+import { CompoundPanel, type CompoundPanelProps } from './compound_panel'
+import { HighlightLegendPanel } from './highlight_legend_panel'
 
 interface Props {
   isMobile: boolean
