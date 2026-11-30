@@ -202,7 +202,6 @@ class SketchPreview
       open_line(document, el, line_points(el))
     end
 
-    # Returns nil, so no head, for a line too short to have a direction.
     def draw_arrowhead(document, el)
       before, tip = line_points(el).last(2)
       return unless tip
@@ -218,7 +217,6 @@ class SketchPreview
       element(document, "polyline", "points" => points_list(points), **element_paint(el), "fill" => "none")
     end
 
-    # The points that have both coordinates, moved to the element's position.
     def line_points(el)
       box = element_box(el)
       points = el["points"].is_a?(Array) ? el["points"] : []
