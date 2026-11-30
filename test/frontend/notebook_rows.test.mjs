@@ -291,7 +291,8 @@ test('refused tags say why, and the reason is gone once the editor is cancelled'
   for (const errors of ['Too many tags', ['Too many tags', 'Other'], [null, 'Too many tags']]) {
     form.errors = { tags: errors }
     page.update()
-    assert.deepEqual([page.find('.document-tag-error').text, page.find('input').props['aria-invalid']], ['Too many tags', true])
+    const told = page.find('.document-tag-error')
+    assert.deepEqual([told.text, told.props.role, page.find('input').props['aria-invalid']], ['Too many tags', 'alert', true])
   }
   for (const errors of [[], [4], 4]) {
     form.errors = { tags: errors }

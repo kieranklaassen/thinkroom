@@ -189,6 +189,7 @@ test('the mode control names the mode it is in, closed and open', () => {
     assert.deepEqual(selected.map((option) => option.querySelector('.mode-control-option-label').text), [label])
     assert.equal(selected[0].props.title, trigger.props.title)
     assert.deepEqual(page.all('.mode-control-option').filter((option) => option.querySelector('.mode-control-option-check').text !== ''), selected)
+    assert.equal(selected[0].querySelector('.mode-control-option-check').text, '✓')
     assert.equal(page.all('.is-active').length, 1)
     page.press(trigger)
   }
@@ -213,8 +214,9 @@ test('each mode shows the key that chooses it', () => {
     assert.equal(key.props['aria-label'], `Command or Control ${digit}`)
     return [`Digit${digit}`, option.querySelector('.mode-control-option-label').text.toLowerCase()]
   })
-  assert.equal(shown.length, 4)
+  assert.deepEqual(shown, [['Digit1', 'edit'], ['Digit2', 'suggest'], ['Digit3', 'comment'], ['Digit4', 'read']])
   assert.deepEqual(Object.fromEntries(shown), { ...MODE_SHORTCUTS })
+  assert.ok(page.all('.mode-control-option').every(({ props }) => props.role === 'option'))
 })
 
 test('a mode this page does not offer is shown, cannot be chosen, and says so', () => {
@@ -451,10 +453,10 @@ test('with no one else here the bar is there but says nothing', () => {
 })
 
 test('people show as their initials in their color, with their whole name to assistive technology', () => {
-  const page = presence({ humans: [human(1, 'Quiet Falcon'), human(2, 'ada'), human(3, 'the  red fox')] })
+  const page = presence({ humans: [human(1, 'Quiet Falcon'), human(2, ' ada'), human(3, 'the  red fox')] })
   assert.deepEqual(page.all('.presence-avatar--human').map(({ text, props }) => [text, props.style.background, props['aria-label'], props.title]), [
     ['QF', 'color-1', 'Follow Quiet Falcon', 'Follow Quiet Falcon'],
-    ['A', 'color-2', 'Follow ada', 'Follow ada'],
+    ['A', 'color-2', 'Follow  ada', 'Follow  ada'],
     ['TR', 'color-3', 'Follow the  red fox', 'Follow the  red fox'],
   ])
 })

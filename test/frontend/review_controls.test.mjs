@@ -387,6 +387,9 @@ test('something stands between neighbors only', () => {
   assert.deepEqual(kinds, ['button', 'between', 'button', 'between', 'span'])
   page.update({ swatches: page.props.swatches.slice(1) })
   assert.equal(between(), 2)
+  page.update({ actions: page.props.actions.slice(1) })
+  assert.equal(between(), 1)
+  page.update({ actions: [...page.props.actions, { label: 'More', onClick() {} }] })
   page.update({ swatches: [] })
   assert.equal(between(), 1)
   page.update({ actions: [], swatches: [{ id: 'red', label: 'Red', color: 'red', active: false, onClick() {} }] })
@@ -402,8 +405,9 @@ test('the toolbar stands where it was measured to, and cannot be used before', (
   assert.deepEqual([page.bar().props.inert, page.bar().props.style, page.bar().classes.includes('is-placed')], [false, { left: 30, top: 40 }, true])
 })
 
-test('pressing the toolbar keeps the words selected', () => {
+test('the toolbar is named, and pressing it keeps the words selected', () => {
   const page = toolbar()
+  assert.deepEqual([page.bar().props.role, page.bar().props['aria-label']], ['toolbar', 'Selection actions'])
   assert.ok(page.send(page.find('button'), 'onMouseDown').defaultPrevented)
 })
 
@@ -425,6 +429,7 @@ function popover(props = {}) {
 
 test('the popover tells whose words these are and how far they are reviewed', () => {
   const page = popover()
+  assert.deepEqual([page.root().props.role, page.root().props['aria-label']], ['dialog', 'Review AI text'])
   for (const [state, label, explanation] of [
     ['pending', 'Unreviewed', /mark it reviewed/], ['reviewed', 'Reviewed', /Endorse it/], ['endorsed', 'Endorsed', /done here/],
     ['verbatim', 'AI text', /without a review state/],
