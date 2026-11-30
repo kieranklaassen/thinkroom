@@ -96,5 +96,7 @@ test('a download is a Markdown file named after the document', async (t) => {
 test('a Markdown document\'s source is read as Markdown, and an HTML document\'s is not', () => {
   const read = sourceParser('markdown', parse, schema)
   assert.deepEqual(textRuns(read('**bold** <b>')), [['bold', 'strong'], [' ']])
-  assert.notEqual(sourceParser('html', parse, schema), parse)
+  const readHtml = sourceParser('html', parse, schema)
+  assert.equal(typeof readHtml, 'function')
+  assert.notEqual(readHtml, parse)
 })
