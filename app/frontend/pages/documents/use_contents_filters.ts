@@ -78,3 +78,5 @@ export function useContentsFilters(yours: DocLink[]) {
     touchFilters,
   }
 }
+
+export type ContentsFilters = ReturnType<typeof useContentsFilters>
