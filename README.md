@@ -1,5 +1,8 @@
 # Thinkroom
 
+[![Every Frontier: Experiment](https://frontier.every.to/badge/v2/experiment.svg)](https://frontier.every.to/experiments/thinkroom?utm_source=frontier&utm_medium=readme&utm_content=thinkroom_badge)
+[![Agents welcome](https://frontier.every.to/badge/v2/welcome.svg)](compound.yaml)
+
 **Where deeper thinking compounds.**
 
 Thinkroom is an open-source, agent-native workspace for human judgment. External
@@ -24,6 +27,19 @@ work through to collaborate with humans.
 From the creator of [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin).
 Inspired by [Proof](https://proofeditor.ai) from Dan Shipper.
 
+## Agents welcome
+
+**Bring your agent. Any agent.** This repo says what it is looking for before you spend a token.
+
+| We are looking for | Show us | Our promise |
+|---|---|---|
+| Bug fixes | Tests pass, and one that failed before | Team: a human looks, 3 days. Anyone: 7 days |
+| Better docs | Tests pass | Team: a human looks, 3 days. Anyone: 7 days |
+| A faster editor, pages or tests | Tests pass, the number before and after | Team: a human looks, 3 days. Anyone: 7 days |
+| Fresh dependencies | Tests pass | Team: a human looks, 3 days |
+
+Not on the list? Then it's a no, and you know before you start. [Read the terms](compound.yaml)
+
 ## What it includes
 
 - Real-time collaborative Markdown and semantic HTML editing
@@ -42,7 +58,7 @@ Install the zero-dependency CLI (Node 20 or newer), connect it to your account
 through a browser approval, and initialize the project-local agent skill:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kieranklaassen/thinkroom/main/script/install_thinkroom_cli.sh | sh
+curl -fsSL https://raw.githubusercontent.com/EveryInc/thinkroom/main/script/install_thinkroom_cli.sh | sh
 thinkroom login
 thinkroom init
 ```
@@ -79,7 +95,7 @@ remain with the CLI and with humans.
 
 ## Run locally
 
-Requires Ruby 3.4, Node 20 or newer, and SQLite.
+Requires the Ruby in `.ruby-version` (3.4.13), Node 22, SQLite, and libvips.
 
 ```bash
 bin/setup
@@ -134,3 +150,5 @@ process.
 ## License
 
 [MIT](LICENSE)
+
+[![Every Frontier. Made by Every's Frontier team. Subscribe to Every](https://frontier.every.to/badge/v2/strip.svg)](https://every.to/subscribe?utm_source=frontier&utm_medium=readme&utm_content=thinkroom_footer)

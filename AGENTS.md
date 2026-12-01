@@ -5,6 +5,14 @@
 - Keep Vite Ruby's development `skipProxy` disabled. Rails must proxy `/vite-dev` through the same tunnel origin; direct `localhost:3036` asset URLs produce a white page for remote reviewers.
 - Use `bin/vite build` only to verify a production build or prepare a production deployment, not for each tunnel iteration.
 
+# Contributing from outside
+
+Before starting work here, read `welcome` in compound.yaml
+on the main branch. If your kind of work is
+not listed there, stop.
+
+Work that a teammate asked you for directly is not from outside.
+
 # Deploying
 
 - Production runs on [Kamal](https://kamal-deploy.org/) (hosts: `thinkroom.kieranklaassen.com`, `pruf.kieranklaassen.com`). See `DEPLOYING.md` for first-time setup, secrets, and the complete deploy procedure.
