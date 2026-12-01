@@ -2,11 +2,11 @@
 
 Contributions are welcome through issues and pull requests. Please keep each
 change focused, explain the user-facing outcome, and include tests for behavior
-changes.
+changes. Agents: read `welcome` in [compound.yaml](compound.yaml) first.
 
 ## Local setup
 
-Install Ruby 3.4.2, Node 22, SQLite, and libvips, then run:
+Install Ruby 3.4.13, Node 22, SQLite, and libvips, then run:
 
 ```bash
 bin/setup
