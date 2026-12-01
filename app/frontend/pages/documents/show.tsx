@@ -10,15 +10,10 @@ import { bindReadModeCopy } from '../../editor/clipboard'
 import { bindReadPointerBroadcast } from '../../editor/read_pointers'
 import { downloadDocumentHtml, downloadDocumentMarkdown } from '../../editor/document_export'
 import { ProvenanceSummaryChip } from '../../components/provenance_summary'
-import { HighlightLegendPanel } from '../../components/highlight_legend_panel'
-import { ReviewPopover } from '../../components/review_popover'
 import { MarginAnnotations } from '../../components/margin_annotations'
 import type { FindingCardsSource } from '../../components/finding_margin_cards'
-import { CompoundPanel } from '../../components/compound_panel'
-import { CommentsPanel } from '../../components/comments_panel'
 import { AnchoredComposer } from '../../components/anchored_composer'
-import { SelectionToolbar } from '../../components/selection_toolbar'
-import { ActivityPanel, type ActivityFilter } from '../../components/activity_panel'
+import type { ActivityFilter } from '../../components/activity_panel'
 import { ClaimBanner } from '../../components/claim_banner'
 import type { EditorMode } from '../../components/mode_control'
 import type { ThemeName } from '../../lib/theme'
@@ -26,7 +21,10 @@ import { CommentRecovery } from '../../components/comment_recovery'
 import { DocumentHeader } from '../../components/document_header'
 import { VersionUpdateButton } from '../../components/version_update_button'
 import { DocumentWidthHandle } from '../../components/document_width_handle'
-import { MobileDock, MobileSheet, SuggestionSheetList } from '../../components/mobile_dock'
+import { MobileSheet } from '../../components/mobile_dock'
+import { DocumentRail } from '../../components/document_rail'
+import { MobileTools } from '../../components/mobile_tools'
+import { TextPopovers } from '../../components/text_popovers'
 import { useDocumentAppearance } from './use_document_appearance'
 import { useDocumentMode, useReadModeFallback } from './use_document_mode'
 import { useDocumentTick } from './use_document_tick'
@@ -407,16 +405,7 @@ export default function DocumentShow({
   const [shareOpen, setShareOpen] = useState(false)
   const [themeOpen, setThemeOpen] = useState(false)
 
-  const {
-    selectionToolbarActive,
-    selectionPopover,
-    commentAffordanceActive,
-    commentAffordance,
-    liveReviewSpan,
-    reviewActive,
-    reviewPopover,
-    composerPopover,
-  } = useFloatingChrome({
+  const floatingChrome = useFloatingChrome({
     viewRef,
     textTarget,
     composerAnchor,
@@ -428,6 +417,7 @@ export default function DocumentShow({
     isMobile,
   })
 
+  const { liveReviewSpan, reviewActive, composerPopover } = floatingChrome
   useReviewHighlight({ viewRef, textTarget, reviewActive, liveReviewSpan, docTick, closeReview })
 
   // A marker tap opens the page's own sheet, so that one handler joins the
@@ -441,13 +431,6 @@ export default function DocumentShow({
   const provenanceSummary = (
     <ProvenanceSummaryChip spans={spans} ready={exportReady} onNavigate={navigateProvenance} />
   )
-  const commentAction = (label: string, text: string) => ({
-    label,
-    onClick: () => {
-      openComposer(text)
-      setTextTarget(null)
-    },
-  })
   const commentsPanelProps = {
     showResolved: commentsResolved,
     onShowResolvedChange: changeCommentsResolved,
@@ -456,7 +439,9 @@ export default function DocumentShow({
     anchoredIds,
     onSubmit: submitComment,
     onResolve: resolveComment,
+    onJumpTo: jumpToComment,
   }
+  const reviewers = showCompound ? compoundPanelProps : null
   const activityProps = { activities, ...activityPreferences }
 
   return (
@@ -638,62 +623,37 @@ export default function DocumentShow({
               </div>
             )}
           </div>
-          {!isMobile && (!isReading || highlightGroups.length > 0) && (
-            <aside className="doc-rail">
-              {showCompound && <CompoundPanel {...compoundPanelProps} />}
-              {!isReading && (
-                <CommentsPanel
-                  {...commentsPanelProps}
-                  marginIds={focusMode ? null : anchoredIds}
-                  // The desktop composer is the anchored card next to the
-                  // selection — the rail keeps the list only.
-                  composerAnchor={null}
-                  onCancelComposer={closeComposer}
-                  onJumpTo={jumpToComment}
-                  onHover={hoverAnchor}
-                />
-              )}
-              {/* The legend is part of reading the document — colors only
-                  mean something with their names — so Read mode keeps it
-                  (names locked, snippets still jump) while the review
-                  panels stay Edit/Suggest/Comment-only. */}
-              <HighlightLegendPanel
-                groups={highlightGroups}
-                names={highlightNames}
-                canWrite={ownership.can_write && !isReading}
-                slug={doc.slug}
-                onJumpTo={jumpToHighlight}
-              />
-              {!isReading && <ActivityPanel {...activityProps} />}
-            </aside>
-          )}
+          <DocumentRail
+            isMobile={isMobile}
+            isReading={isReading}
+            focusMode={focusMode}
+            reviewers={reviewers}
+            comments={commentsPanelProps}
+            onCloseComposer={closeComposer}
+            onHoverComment={hoverAnchor}
+            legend={{
+              groups: highlightGroups,
+              names: highlightNames,
+              canWrite: ownership.can_write,
+              slug: doc.slug,
+              onJumpTo: jumpToHighlight,
+            }}
+            activity={activityProps}
+          />
         </main>
-        {!isReading && textTarget?.kind === 'selection' && selectionToolbarActive && (
-          <SelectionToolbar
-            rootRef={selectionPopover.ref}
-            position={selectionPopover.position}
-            actions={[commentAction('Comment', textTarget.text)]}
-            swatches={highlightSwatches}
-          />
-        )}
-        {!isReading && textTarget?.kind === 'comment' && commentAffordanceActive && (
-          <SelectionToolbar
-            rootRef={commentAffordance.ref}
-            position={commentAffordance.position}
-            actions={[commentAction('Comment on this paragraph', textTarget.text)]}
-          />
-        )}
-        {!isReading && liveReviewSpan && reviewActive && (
-          <ReviewPopover
-            rootRef={reviewPopover.ref}
-            span={liveReviewSpan}
-            position={reviewPopover.position}
-            onAdvance={handleAdvance}
-            canReview={effectiveMode === 'edit' && ownership.can_write}
-            focusRequest={textTarget?.kind === 'review' && textTarget.keyboard ? textTarget.target : null}
-            onClose={closeReview}
-          />
-        )}
+        <TextPopovers
+          mode={effectiveMode}
+          canWrite={ownership.can_write}
+          textTarget={textTarget}
+          chrome={floatingChrome}
+          swatches={highlightSwatches}
+          onComment={(text) => {
+            openComposer(text)
+            setTextTarget(null)
+          }}
+          onAdvanceReview={handleAdvance}
+          onCloseReview={closeReview}
+        />
         {!isReading && composerOpen && composerAnchor !== null && (
           <AnchoredComposer
             key={composerAnchor}
@@ -704,60 +664,26 @@ export default function DocumentShow({
             onCancel={closeComposer}
           />
         )}
-        {!isReading && isMobile && (
-          <MobileDock
-            suggestionCount={reviewItems.length}
-            commentCount={comments.filter((c) => !c.resolved).length}
-            reviewerFindingCount={showCompound ? visibleFindingCount : undefined}
-            active={activeSheet}
-            onOpen={toggleSheet}
-          />
-        )}
-        {showCompound && isMobile && activeSheet === 'reviewers' && (
-          <MobileSheet title="Reviewers" onClose={closeSheet}>
-            <CompoundPanel
-              {...compoundPanelProps}
-              onJumpTo={(finding) => {
-                compoundPanelProps.onJumpTo(finding)
-                closeSheet()
-              }}
-            />
-          </MobileSheet>
-        )}
-        {!isReading && isMobile && activeSheet === 'suggestions' && (
-          <MobileSheet
-            title={`Suggestions${reviewItems.length > 0 ? ` · ${reviewItems.length}` : ''}`}
-            onClose={() => {
-              closeSheet()
-              setSheetFocusKey(null)
-            }}
-          >
-            <SuggestionSheetList
-              items={reviewItems}
-              focusKey={sheetFocusKey}
-              onAcceptAll={pendingSuggestionCount > 1 ? acceptAllSuggestions : undefined}
-              acceptingAll={acceptingAll}
-            />
-          </MobileSheet>
-        )}
-        {!isReading && isMobile && activeSheet === 'comments' && (
-          <MobileSheet title="Comments" onClose={closeSheet}>
-            <CommentsPanel
-              {...commentsPanelProps}
-              composerAnchor={composerAnchor}
-              onCancelComposer={cancelComposer}
-              onJumpTo={(comment) => {
-                jumpToComment(comment)
-                closeSheet()
-              }}
-            />
-          </MobileSheet>
-        )}
-        {!isReading && isMobile && activeSheet === 'activity' && (
-          <MobileSheet title="Activity" onClose={closeSheet}>
-            <ActivityPanel {...activityProps} />
-          </MobileSheet>
-        )}
+        <MobileTools
+          isMobile={isMobile}
+          isReading={isReading}
+          activeSheet={activeSheet}
+          onToggleSheet={toggleSheet}
+          onCloseSheet={closeSheet}
+          reviewers={reviewers}
+          findingCount={visibleFindingCount}
+          suggestions={{
+            items: reviewItems,
+            focusKey: sheetFocusKey,
+            onAcceptAll: pendingSuggestionCount > 1 ? acceptAllSuggestions : undefined,
+            acceptingAll,
+          }}
+          onClearSuggestionFocus={() => setSheetFocusKey(null)}
+          comments={commentsPanelProps}
+          composerAnchor={composerAnchor}
+          onCancelComposer={cancelComposer}
+          activity={activityProps}
+        />
         {activeSheet === 'theme' && (
           <MobileSheet title="Document theme" onClose={closeSheet}>
             <ThemePicker theme={theme} onChange={changeTheme} autoFocus />
