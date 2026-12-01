@@ -67,7 +67,7 @@ gem "ruby_llm-skills", "0.5.0.pre1"
 # user), managed in Flipper UI under /admin for admin accounts.
 gem "flipper", "~> 1.3"
 gem "flipper-active_record", "~> 1.3"
-gem "flipper-ui", "~> 1.3"
+gem "flipper-ui", "~> 1.5"
 
 gem "vite_rails", "~> 3.11"
 
