@@ -11,8 +11,8 @@ class BrandingTest < ActionDispatch::IntegrationTest
     refute_includes response.body, ">Pruf<"
   end
 
-  test "both production hostnames serve the application" do
-    [ "thinkroom.kieranklaassen.com", "pruf.kieranklaassen.com" ].each do |hostname|
+  test "the production hostnames serve the application" do
+    [ "thinkroom.every.to", "thinkroom.kieranklaassen.com", "pruf.kieranklaassen.com" ].each do |hostname|
       host! hostname
       get root_path
 
