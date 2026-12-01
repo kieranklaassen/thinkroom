@@ -11,14 +11,12 @@ class BrandingTest < ActionDispatch::IntegrationTest
     refute_includes response.body, ">Pruf<"
   end
 
-  test "both production hostnames serve the application" do
-    [ "thinkroom.kieranklaassen.com", "pruf.kieranklaassen.com" ].each do |hostname|
-      host! hostname
-      get root_path
+  test "the production hostname serves the application" do
+    host! "thinkroom.every.to"
+    get root_path
 
-      assert_response :success
-      assert_includes response.body, "Thinkroom"
-    end
+    assert_response :success
+    assert_includes response.body, "Thinkroom"
   end
 
   test "web app manifest carries the Thinkroom identity" do

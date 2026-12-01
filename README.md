@@ -20,9 +20,9 @@ collaborators have genuinely endorsed.
 Thinkroom does not run an embedded agent. It is the data and UI layer agents
 work through to collaborate with humans.
 
-[Try Thinkroom for free](https://thinkroom.kieranklaassen.com).
+[Try Thinkroom for free](https://thinkroom.every.to).
 
-[![Thinkroom editor with agent provenance, comments, activity, and task checkboxes](docs/images/thinkroom-editor.png)](https://thinkroom.kieranklaassen.com)
+[![Thinkroom editor with agent provenance, comments, activity, and task checkboxes](docs/images/thinkroom-editor.png)](https://thinkroom.every.to)
 
 From the creator of [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin).
 Inspired by [Proof](https://proofeditor.ai) from Dan Shipper.
@@ -69,7 +69,7 @@ account while retaining the agent name as provenance:
 
 ```bash
 thinkroom new draft.md --title "Decision memo" --agent "Codex"
-thinkroom show https://thinkroom.kieranklaassen.com/d/RETURNED_SLUG
+thinkroom show https://thinkroom.every.to/d/RETURNED_SLUG
 thinkroom suggest RETURNED_SLUG --replaces "Old text" --body "New text" --intent "Tighten the claim" --agent "Codex"
 ```
 

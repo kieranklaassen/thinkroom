@@ -144,6 +144,7 @@ lexicon judge outside production.
 Create a Google OAuth web application with these production redirect URIs:
 
 ```text
+https://thinkroom.every.to/auth/google_oauth2/callback
 https://thinkroom.kieranklaassen.com/auth/google_oauth2/callback
 https://pruf.kieranklaassen.com/auth/google_oauth2/callback
 ```
@@ -151,19 +152,20 @@ https://pruf.kieranklaassen.com/auth/google_oauth2/callback
 ### WebMCP origin trial
 
 Thinkroom pages register WebMCP tools for agents driving Chrome 149+. For the
-production origins to take part in Chrome's origin trial, register both at
+production origins to take part in Chrome's origin trial, register each at
 <https://developer.chrome.com/origintrials/#/register_trial/4163014905550602241>:
 
 ```text
+https://thinkroom.every.to
 https://thinkroom.kieranklaassen.com
 https://pruf.kieranklaassen.com
 ```
 
-Each origin gets its own token. Put both in `.kamal/deploy.env`, separated by a
+Each origin gets its own token. Put them in `.kamal/deploy.env`, separated by a
 space (or a comma):
 
 ```bash
-WEBMCP_ORIGIN_TRIAL_TOKEN="<thinkroom token> <pruf token>"
+WEBMCP_ORIGIN_TRIAL_TOKEN="<every.to token> <thinkroom token> <pruf token>"
 ```
 
 Tokens are public, bound to one origin each, and signed by Google — they are

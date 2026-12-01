@@ -21,7 +21,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
 const VERSION = '0.2.0'
-const DEFAULT_URL = 'https://thinkroom.kieranklaassen.com'
+const DEFAULT_URL = 'https://thinkroom.every.to'
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url))
 
 class CliError extends Error {

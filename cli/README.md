@@ -1,6 +1,6 @@
 # Thinkroom CLI
 
-Connect agents and terminals to [Thinkroom](https://thinkroom.kieranklaassen.com).
+Connect agents and terminals to [Thinkroom](https://thinkroom.every.to).
 
 ```bash
 npm install --global thinkroom

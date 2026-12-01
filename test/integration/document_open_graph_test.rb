@@ -11,7 +11,7 @@ class DocumentOpenGraphTest < ActionDispatch::IntegrationTest
   end
 
   test "document HTML exposes escaped Open Graph and Twitter metadata" do
-    host! "thinkroom.kieranklaassen.com"
+    host! "thinkroom.every.to"
     https!
     get document_page_path(@document.slug), headers: browser
 
@@ -25,7 +25,7 @@ class DocumentOpenGraphTest < ActionDispatch::IntegrationTest
     assert_equal "Product & market", property(page, "og:title")
     assert_equal "A focused explanation with source text.", property(page, "og:description")
     assert_equal property(page, "og:description"), named(page, "description")
-    assert_equal "https://thinkroom.kieranklaassen.com/d/#{@document.slug}", property(page, "og:url")
+    assert_equal "https://thinkroom.every.to/d/#{@document.slug}", property(page, "og:url")
     assert_equal "1200", property(page, "og:image:width")
     assert_equal "630", property(page, "og:image:height")
     assert_equal "summary_large_image", named(page, "twitter:card")

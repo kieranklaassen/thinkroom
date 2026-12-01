@@ -4,7 +4,7 @@ class SiteOpenGraphTest < ActionDispatch::IntegrationTest
   include OpenGraphHelpers
 
   test "the landing page exposes site-level Open Graph and Twitter metadata" do
-    host! "thinkroom.kieranklaassen.com"
+    host! "thinkroom.every.to"
     https!
     get root_path, headers: browser
 
@@ -17,7 +17,7 @@ class SiteOpenGraphTest < ActionDispatch::IntegrationTest
     assert_equal "Thinkroom", property(page, "og:title")
     assert_includes property(page, "og:description"), "Where deeper thinking compounds."
     assert_equal property(page, "og:description"), named(page, "description")
-    assert_equal "https://thinkroom.kieranklaassen.com/", property(page, "og:url")
+    assert_equal "https://thinkroom.every.to/", property(page, "og:url")
     assert_equal "1200", property(page, "og:image:width")
     assert_equal "630", property(page, "og:image:height")
     assert_equal "summary_large_image", named(page, "twitter:card")

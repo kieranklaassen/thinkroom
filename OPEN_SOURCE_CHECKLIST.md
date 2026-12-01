@@ -7,8 +7,8 @@ request.
 - [ ] Decide whether to rename the repository to `thinkroom`; update clone URLs
   and badges if it changes.
 - [ ] Set the GitHub description to “Thinkroom — where deeper thinking
-  compounds. Try it free at https://thinkroom.kieranklaassen.com” and set the
-  homepage to `https://thinkroom.kieranklaassen.com`.
+  compounds. Try it free at https://thinkroom.every.to” and set the
+  homepage to `https://thinkroom.every.to`.
 - [ ] Decide whether historical author email addresses may be public. If not,
   rewrite them before changing visibility and coordinate the required force
   push with every contributor.
