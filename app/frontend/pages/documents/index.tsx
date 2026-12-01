@@ -49,6 +49,7 @@ const INDEX_VIEWER_CONTEXT_NOTE =
 const CONTENTS_WINDOW = 50
 const GITHUB_REPOSITORY_URL = 'https://github.com/kieranklaassen/thinkroom'
 const GITHUB_PROFILE_URL = 'https://github.com/kieranklaassen'
+const FRONTIER_URL = 'https://frontier.every.to'
 
 const pluralPages = (count: number) => (count === 1 ? '1 page' : `${count} pages`)
 
@@ -601,9 +602,13 @@ export default function DocumentsIndex({
             <span className="landing-github-star" aria-hidden="true">★</span>
           </a>
           <p>
-            Made with love <span aria-label="love">❤️</span> in Southern California by{' '}
+            Made by{' '}
             <a href={GITHUB_PROFILE_URL} target="_blank" rel="noreferrer">
               Kieran Klaassen
+            </a>{' '}
+            on the{' '}
+            <a href={FRONTIER_URL} target="_blank" rel="noreferrer">
+              Frontier team at Every
             </a>
           </p>
         </footer>
