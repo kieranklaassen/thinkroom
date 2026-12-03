@@ -5,6 +5,7 @@ require "inertia_rails/minitest"
 require_relative "test_helpers/session_cookie_assertions"
 require_relative "test_helpers/open_graph_helpers"
 require_relative "test_helpers/compound_writing_helpers"
+require_relative "test_helpers/vite_build_lock"
 
 module ActiveSupport
   class TestCase
