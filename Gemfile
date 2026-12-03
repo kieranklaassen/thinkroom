@@ -66,7 +66,7 @@ gem "ruby_llm-skills", "0.5.0.pre1"
 # (flipper_features, flipper_gates), checked with Flipper.enabled?(:flag,
 # user), managed in Flipper UI under /admin for admin accounts.
 gem "flipper", "~> 1.3"
-gem "flipper-active_record", "~> 1.3"
+gem "flipper-active_record", "~> 1.5"
 gem "flipper-ui", "~> 1.3"
 
 gem "vite_rails", "~> 3.11"
