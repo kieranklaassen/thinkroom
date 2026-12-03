@@ -71,7 +71,7 @@ gem "flipper-ui", "~> 1.3"
 
 gem "vite_rails", "~> 3.11"
 
-gem "yrby", "~> 0.9.1"
+gem "yrby", "~> 0.10.0"
 
 # Render source documents to plain text for format-neutral agent context.
 gem "commonmarker", "~> 2.10"
